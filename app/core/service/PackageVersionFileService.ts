@@ -27,7 +27,7 @@ const CHECK_TIMEOUT = process.env.NODE_ENV === 'test' ? 1 : 60_000;
 const README_FILENAME_RE = /^README(\.\w{1,20})?$/i;
 const MARKDOWN_EXTENSION_RE = /\.m?a?r?k?d?o?w?n?$/i;
 
-// Extended tar headers can supply NUL bytes that filesystem APIs reject synchronously.
+// tar may hand a path or linkpath containing NUL bytes; filesystem APIs reject those synchronously.
 function hasValidTarPath(path: string, entry: Stats | tar.ReadEntry) {
   return !path.includes('\0') && !('linkpath' in entry && entry.linkpath?.includes('\0'));
 }
