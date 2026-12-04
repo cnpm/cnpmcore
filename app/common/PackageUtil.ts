@@ -74,27 +74,14 @@ export function detectInstallScript(manifest: { scripts?: Record<string, string>
 
 /** 判断一个版本压缩包中是否包含 npm-shrinkwrap.json */
 export async function hasShrinkWrapInTgz(contentOrFile: Uint8Array | string): Promise<boolean> {
-  let hasShrinkWrap = false;
-  const abortScan = new Error('hasShrinkWrapInTgz early abort');
   try {
-    // options.strict 默认为 false，会忽略 Recoverable errors，例如 tar 解析失败
-    // 详见 https://github.com/isaacs/node-tar#warnings-and-errors
-    await tar.t({
-      file: typeof contentOrFile === 'string' ? contentOrFile : undefined,
-      input: typeof contentOrFile === 'string' ? undefined : contentOrFile,
-      onEntry(entry) {
-        if (entry.path === 'package/npm-shrinkwrap.json') {
-          hasShrinkWrap = true;
-          throw abortScan;
-        }
-      },
-    });
-    return hasShrinkWrap;
-  } catch (e) {
-    if (e === abortScan) {
-      return hasShrinkWrap;
+    const input = typeof contentOrFile === 'string' ? createReadStream(contentOrFile) : contentOrFile;
+    for await (const entry of tar.entries(input)) {
+      if (entry.path === 'package/npm-shrinkwrap.json') return true;
     }
-    throw Object.assign(new Error('[hasShrinkWrapInTgz] Fail to parse input file'), { cause: e });
+    return false;
+  } catch (cause) {
+    throw new Error('[hasShrinkWrapInTgz] Fail to parse input file', { cause });
   }
 }
 
@@ -112,21 +99,13 @@ export function formatAuthor(author: string | AuthorType | undefined): AuthorTyp
 }
 
 export async function extractPackageJSON(tarballBytes: Buffer): Promise<PackageJSONType> {
-  let packageJSON: PackageJSONType | undefined;
-  await tar.t({
-    input: tarballBytes,
-    filter: (name: string) => name === 'package/package.json',
-    onEntry: async (entry: tar.ReadEntry) => {
-      try {
-        const data = await entry.bytes();
-        packageJSON = JSON.parse(Buffer.from(data).toString());
-      } catch {
-        throw new Error('Error parsing package.json');
-      }
-    },
-  });
-  if (packageJSON === undefined) {
-    throw new Error('Error parsing package.json');
+  for await (const entry of tar.entries(tarballBytes)) {
+    if (entry.path !== 'package/package.json') continue;
+    try {
+      return JSON.parse(await entry.text());
+    } catch (cause) {
+      throw new Error('Error parsing package.json', { cause });
+    }
   }
-  return packageJSON;
+  throw new Error('Error parsing package.json');
 }
