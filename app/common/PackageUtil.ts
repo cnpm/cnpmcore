@@ -1,6 +1,4 @@
 import { createReadStream } from 'node:fs';
-import { Readable } from 'node:stream';
-import { pipeline } from 'node:stream/promises';
 
 import { fromData, fromStream, type HashLike } from 'ssri';
 import * as tar from 'tar';
@@ -76,36 +74,24 @@ export function detectInstallScript(manifest: { scripts?: Record<string, string>
 
 /** 判断一个版本压缩包中是否包含 npm-shrinkwrap.json */
 export async function hasShrinkWrapInTgz(contentOrFile: Uint8Array | string): Promise<boolean> {
-  let readable: Readable;
-  if (typeof contentOrFile === 'string') {
-    readable = createReadStream(contentOrFile);
-  } else {
-    readable = new Readable({
-      read() {
-        this.push(contentOrFile);
-        this.push(null);
-      },
-    });
-  }
-
   let hasShrinkWrap = false;
-  const abortController = new AbortController();
-  const parser = tar.t({
+  const abortScan = new Error('hasShrinkWrapInTgz early abort');
+  try {
     // options.strict 默认为 false，会忽略 Recoverable errors，例如 tar 解析失败
     // 详见 https://github.com/isaacs/node-tar#warnings-and-errors
-    onentry(entry: any) {
-      if (entry.path === 'package/npm-shrinkwrap.json') {
-        hasShrinkWrap = true;
-        abortController.abort();
-      }
-    },
-  });
-
-  try {
-    await pipeline(readable, parser, { signal: abortController.signal });
+    await tar.t({
+      file: typeof contentOrFile === 'string' ? contentOrFile : undefined,
+      input: typeof contentOrFile === 'string' ? undefined : contentOrFile,
+      onEntry(entry) {
+        if (entry.path === 'package/npm-shrinkwrap.json') {
+          hasShrinkWrap = true;
+          throw abortScan;
+        }
+      },
+    });
     return hasShrinkWrap;
   } catch (e) {
-    if (e.code === 'ABORT_ERR') {
+    if (e === abortScan) {
       return hasShrinkWrap;
     }
     throw Object.assign(new Error('[hasShrinkWrapInTgz] Fail to parse input file'), { cause: e });
@@ -126,23 +112,21 @@ export function formatAuthor(author: string | AuthorType | undefined): AuthorTyp
 }
 
 export async function extractPackageJSON(tarballBytes: Buffer): Promise<PackageJSONType> {
-  return new Promise((resolve, reject) => {
-    Readable.from(tarballBytes).pipe(
-      tar.t({
-        filter: (name: string) => name === 'package/package.json',
-        onentry: async (entry: tar.ReadEntry) => {
-          const chunks: Buffer[] = [];
-          for await (const chunk of entry) {
-            chunks.push(chunk);
-          }
-          try {
-            const data = Buffer.concat(chunks);
-            return resolve(JSON.parse(data.toString()));
-          } catch {
-            reject(new Error('Error parsing package.json'));
-          }
-        },
-      }),
-    );
+  let packageJSON: PackageJSONType | undefined;
+  await tar.t({
+    input: tarballBytes,
+    filter: (name: string) => name === 'package/package.json',
+    onEntry: async (entry: tar.ReadEntry) => {
+      try {
+        const data = await entry.bytes();
+        packageJSON = JSON.parse(Buffer.from(data).toString());
+      } catch {
+        throw new Error('Error parsing package.json');
+      }
+    },
   });
+  if (packageJSON === undefined) {
+    throw new Error('Error parsing package.json');
+  }
+  return packageJSON;
 }
