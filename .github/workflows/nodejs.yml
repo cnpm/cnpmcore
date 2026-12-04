@@ -13,6 +13,10 @@ on:
 permissions:
   contents: read
 
+env:
+  # Installs the vite-plus preview build that this draft tests. Remove before merging.
+  npm_config_registry: https://registry-bridge.viteplus.dev/
+
 jobs:
   zizmor:
     runs-on: ubuntu-latest
@@ -71,6 +75,8 @@ jobs:
             run: ut fmtcheck
           - name: Typecheck
             run: ut typecheck
+          - name: Check env schema
+            run: ut env:check
 
       - name: Check OpenAPI and its generated bundle
         run: |
