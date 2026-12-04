@@ -447,7 +447,7 @@ jobs:
         id: database
         background: true
         timeout-minutes: 3
-        run: ./node_modules/.bin/vp dotenv exec -- bash ./prepare-database-postgresql.sh
+        run: bash ./prepare-database-postgresql.sh
         env:
           POSTGRES_HOST: localhost
           POSTGRES_USER: postgres
@@ -566,7 +566,7 @@ jobs:
         id: database
         background: true
         timeout-minutes: 3
-        run: ./node_modules/.bin/vp dotenv exec -- bash ./prepare-database-mysql.sh
+        run: bash ./prepare-database-mysql.sh
 
       - name: Use Node.js ${{ matrix.node-version }}
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
