@@ -36,6 +36,16 @@ interface ExtractedPackageFile {
   localFile: string;
 }
 
+interface UnpkgWhiteList {
+  version: string;
+  allowPackages?: Record<string, { version: string }>;
+  allowScopes?: string[];
+  allowLargePackages?: Record<string, { version: string }>;
+  allowLargeScopes?: string[];
+  blockSyncScopes?: string[];
+  blockSyncPackages?: string[];
+}
+
 @SingletonProto({
   accessLevel: AccessLevel.PUBLIC,
 })
@@ -126,7 +136,7 @@ export class PackageVersionFileService extends AbstractService {
     if (this.#unpkgWhiteListCurrentVersion === whiteListPackageVersion) return;
 
     // update the new version white list
-    const { manifest } = await this.packageManagerService.showPackageVersionManifest(
+    const { manifest }: { manifest?: UnpkgWhiteList } = await this.packageManagerService.showPackageVersionManifest(
       whiteListScope,
       whiteListPackageName,
       whiteListPackageVersion,
@@ -135,12 +145,12 @@ export class PackageVersionFileService extends AbstractService {
     );
     if (!manifest) return;
     this.#unpkgWhiteListCurrentVersion = manifest.version;
-    this.#unpkgWhiteListAllowPackages = manifest.allowPackages ?? ({} as any);
-    this.#unpkgWhiteListAllowScopes = manifest.allowScopes ?? ([] as any);
-    this.#unpkgWhiteListAllowLargePackages = manifest.allowLargePackages ?? ({} as any);
-    this.#unpkgWhiteListAllowLargeScopes = manifest.allowLargeScopes ?? ([] as any);
-    this.#unpkgWhiteListBlockSyncScopes = manifest.blockSyncScopes ?? ([] as any);
-    this.#unpkgWhiteListBlockSyncPackages = manifest.blockSyncPackages ?? ([] as any);
+    this.#unpkgWhiteListAllowPackages = manifest.allowPackages ?? {};
+    this.#unpkgWhiteListAllowScopes = manifest.allowScopes ?? [];
+    this.#unpkgWhiteListAllowLargePackages = manifest.allowLargePackages ?? {};
+    this.#unpkgWhiteListAllowLargeScopes = manifest.allowLargeScopes ?? [];
+    this.#unpkgWhiteListBlockSyncScopes = manifest.blockSyncScopes ?? [];
+    this.#unpkgWhiteListBlockSyncPackages = manifest.blockSyncPackages ?? [];
     this.logger.info(
       '[PackageVersionFileService.updateUnpkgWhiteList] version:%s, total %s packages, %s scopes, %s large packages, %s block sync scopes, %s block sync packages',
       whiteListPackageVersion,

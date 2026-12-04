@@ -43,6 +43,13 @@ jobs:
       - name: Checkout Git Source
         uses: taiki-e/checkout-action@7d1e50e93dc4fb3bba58f85018fadf77898aee8b # v1
 
+      - name: Check for paired, append-only migrations
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || github.event.before }}
+        run: |
+          git fetch --no-tags --depth=1 origin "$BASE_SHA"
+          bash scripts/check-migrations.sh "$BASE_SHA"
+
       - name: Use Node.js
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         with:
@@ -64,6 +71,12 @@ jobs:
             run: ut fmtcheck
           - name: Typecheck
             run: ut typecheck
+
+      - name: Check OpenAPI and its generated bundle
+        run: |
+          ut api-docs:lint
+          ut api-docs:build
+          git diff --exit-code -- docs/openapi.json
 
       - name: Build
         run: ut tsc && ut tsc:prod
@@ -494,6 +507,15 @@ jobs:
           CNPMCORE_CONFIG_ENABLE_ES: true
           CNPMCORE_CONFIG_ES_CLIENT_NODE: http://localhost:9200
 
+      - &check-fixtures
+        name: Check for changes to shared fixtures
+        run: |
+          changes=$(git status --porcelain --ignored -- test/fixtures)
+          if [ -n "$changes" ]; then
+            echo "$changes"
+            exit 1
+          fi
+
       - name: Code Coverage
         uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7
         with:
@@ -561,6 +583,8 @@ jobs:
         env:
           EGG_FILE_PARALLELISM: true
           CNPMCORE_CONFIG_ENABLE_JSON_BUILDER: ${{ matrix.enableJSONBuilder }}
+
+      - *check-fixtures
 
       - name: Code Coverage
         uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7
@@ -642,6 +666,8 @@ jobs:
           CNPMCORE_NFS_S3_CLIENT_SECRET: s3mock
           CNPMCORE_NFS_S3_CLIENT_FORCE_PATH_STYLE: true
           # CNPMCORE_NFS_S3_CLIENT_DISABLE_URL: true
+
+      - *check-fixtures
 
       - name: Code Coverage
         uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7

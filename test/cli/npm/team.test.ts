@@ -1,12 +1,10 @@
 import { once } from 'node:events';
 import type { AddressInfo, Server } from 'node:net';
-import path from 'node:path';
 
 import { app } from '@eggjs/mock/bootstrap';
 import coffee from 'coffee';
 
-import { TestUtil } from '../../../test/TestUtil.ts';
-import { npmLogin } from '../CliUtil.ts';
+import { createNpmFixture, npmLogin } from '../CliUtil.ts';
 
 describe('test/cli/npm/team.test.ts', () => {
   let server: Server;
@@ -17,19 +15,13 @@ describe('test/cli/npm/team.test.ts', () => {
   let cacheDir: string;
 
   before(async () => {
-    cacheDir = TestUtil.mkdtemp();
-    fooPkgDir = TestUtil.getFixtures('@cnpm/foo');
-    demoDir = TestUtil.getFixtures('demo');
-    userconfig = path.join(fooPkgDir, '.npmrc');
-    await TestUtil.rm(userconfig);
+    ({ demoDir, fooPkgDir, cacheDir, userconfig } = await createNpmFixture());
     server = app.listen(0);
     await once(server, 'listening');
     registry = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
   });
 
-  after(async () => {
-    await TestUtil.rm(userconfig);
-    await TestUtil.rm(cacheDir);
+  after(() => {
     server?.close();
   });
 

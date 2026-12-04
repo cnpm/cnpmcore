@@ -5,7 +5,7 @@ import type { EggProtoImplClass } from 'egg';
 import { ModelConvertorUtil } from './ModelConvertorUtil.ts';
 
 export function EntityProperty(entityProperty: string) {
-  return (target: any, modelProperty: PropertyKey) => {
+  return (target: object, modelProperty: PropertyKey) => {
     const clazz = target.constructor as EggProtoImplClass;
     assert.ok(
       typeof modelProperty === 'string',

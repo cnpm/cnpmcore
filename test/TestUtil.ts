@@ -1,5 +1,5 @@
 import crypto from 'node:crypto';
-import { mkdtempSync, readFileSync } from 'node:fs';
+import { readFileSync } from 'node:fs';
 // oxlint-disable typescript-eslint/no-explicit-any
 import fs from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -187,24 +187,12 @@ export class TestUtil {
     this.app.config.cnpmcore.allowPublicRegistration = true;
   }
 
-  static async rm(filepath: string) {
-    try {
-      await fs.unlink(filepath);
-    } catch {
-      // ignore
-    }
-  }
-
-  static mkdtemp() {
-    return mkdtempSync(path.join(tmpdir(), 'cnpmcore-unittest-'));
-  }
-
   static getFixtures(name?: string): string {
     return path.join(__dirname, 'fixtures', name ?? '');
   }
 
   static async copyFixtures(name: string): Promise<string> {
-    const tmpDir = this.mkdtemp();
+    const tmpDir = await fs.mkdtemp(path.join(tmpdir(), 'cnpmcore-unittest-'));
     this.tmpDirs.push(tmpDir);
     const dest = path.join(tmpDir, name);
     await fs.cp(this.getFixtures(name), dest, {

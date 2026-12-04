@@ -1,13 +1,12 @@
 import { once } from 'node:events';
 import type { Server, AddressInfo } from 'node:net';
-import path from 'node:path';
 
 import { app } from '@eggjs/mock/bootstrap';
 import coffee from 'coffee';
 import semver from 'semver';
 
 import { TestUtil } from '../../../test/TestUtil.ts';
-import { npmLogin } from '../CliUtil.ts';
+import { createNpmFixture, npmLogin } from '../CliUtil.ts';
 
 describe('test/cli/npm/access.test.ts', () => {
   let server: Server;
@@ -18,10 +17,7 @@ describe('test/cli/npm/access.test.ts', () => {
   let cacheDir: string;
   let useLegacyCommands: boolean;
   before(async () => {
-    demoDir = await TestUtil.copyFixtures('demo');
-    cacheDir = path.join(path.dirname(demoDir), 'cache');
-    userconfig = path.join(path.dirname(demoDir), '.npmrc');
-    fooPkgDir = TestUtil.getFixtures('@cnpm/foo');
+    ({ demoDir, fooPkgDir, cacheDir, userconfig } = await createNpmFixture());
     const npmVersion = await TestUtil.getNpmVersion();
     useLegacyCommands = semver.lt(String(npmVersion), '9.0.0');
     server = app.listen(0);
@@ -29,9 +25,8 @@ describe('test/cli/npm/access.test.ts', () => {
     registry = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
   });
 
-  after(async () => {
-    server.close();
-    await TestUtil.cleanupFixtures();
+  after(() => {
+    server?.close();
   });
 
   beforeEach(async () => {

@@ -5,8 +5,7 @@ import { isDuplicateKeyError } from '../../../app/repository/util/ErrorUtil.ts';
 describe('test/repository/util/ErrorUtil.test.ts', () => {
   describe('isDuplicateKeyError()', () => {
     it('should return true for MySQL duplicate key error', () => {
-      const err = new Error('Duplicate entry') as Error & { code: string };
-      err.code = 'ER_DUP_ENTRY';
+      const err = Object.assign(new Error('Duplicate entry'), { code: 'ER_DUP_ENTRY' });
       assert.equal(isDuplicateKeyError(err), true);
     });
 

@@ -26,20 +26,8 @@ the development database automatically.
 2. Open the repo and run **Dev Containers: Reopen in Container**.
 3. Same as steps 3-4 above.
 
-## What's inside
-
-| Service | Image            | Purpose                               |
-| ------- | ---------------- | ------------------------------------- |
-| `app`   | `Dockerfile`     | Node.js 22 workspace + db client CLIs |
-| `mysql` | `mysql:9`        | Default development/test database     |
-| `redis` | `redis:6-alpine` | Cache + distributed lock (dev only)   |
-
-The `app` container is preconfigured (via `docker-compose.yml` `environment:`) to reach
-MySQL at host `mysql` and Redis at host `redis`, so the connection settings already point
-at the right places.
-
-> The test suite uses `ioredis-mock` and an Elasticsearch mock, so Redis/ES are only
-> needed for `npm run dev`, not for `npm run test`.
+See [the Compose file](docker-compose.yml) for services and connection settings.
+Keep Redis running during tests. The [test setup](../test/.setup.ts) clears the test cache.
 
 ## Common tasks
 

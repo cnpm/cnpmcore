@@ -69,7 +69,8 @@ describe('test/repository/TaskRepository.test.ts', () => {
       // 持久化保存 task1
       await taskRepository.saveTask(task1);
       // 再取一个 asyncTask ，两者指向相同的数据行
-      const asyncTask = (await taskRepository.findTask(task1.taskId)) as Task;
+      const asyncTask = await taskRepository.findTask(task1.taskId);
+      assert.ok(asyncTask);
 
       // task1 对应的数据被更新了
       await setTimeout(1);

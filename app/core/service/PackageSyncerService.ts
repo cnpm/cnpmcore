@@ -213,7 +213,7 @@ export class PackageSyncerService extends AbstractService {
     const fullname = task.targetName;
     const remoteAuthToken = await this.registryManagerService.getAuthTokenByRegistryHost(registry);
     let logs: string[] = [];
-    let logId = '';
+    let logId: string | undefined = '';
     logs.push(`[${isoNow()}][UP] 🚧🚧🚧🚧🚧 Waiting sync "${fullname}" task on ${registry} 🚧🚧🚧🚧🚧`);
     const failEnd = `❌❌❌❌❌ Sync ${registry}/${fullname} 🚮 give up 🚮 ❌❌❌❌❌`;
     try {
@@ -289,7 +289,11 @@ export class PackageSyncerService extends AbstractService {
     await this.taskService.appendTaskLog(task, logs.join('\n'));
   }
 
-  private isRemovedInRemote(maintainers?: AuthorType[], time?: Record<string, string>, versions?: Record<string, any>) {
+  private isRemovedInRemote(
+    maintainers?: AuthorType[],
+    time?: Record<string, string>,
+    versions?: PackageManifestType['versions'],
+  ) {
     if (maintainers && maintainers.length > 0) {
       return false;
     }
@@ -339,7 +343,7 @@ export class PackageSyncerService extends AbstractService {
     //   "_attachments": {}
     // }
     let isSecurityHolder = true;
-    for (const versionInfo of Object.entries<{ _npmUser?: { name: string } }>(versions)) {
+    for (const versionInfo of Object.entries(versions)) {
       const [v, info] = versionInfo;
       // >=0.0.1-security <0.0.2-0
       const isSecurityVersion = semver.satisfies(v, '^0.0.1-security');
