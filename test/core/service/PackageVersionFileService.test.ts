@@ -71,6 +71,8 @@ describe('test/core/service/PackageVersionFileService.test.ts', () => {
           content: 'invalid long-path entry',
         },
       ]);
+      // tar v8 reads the GNU long-path body up to the first NUL and applies it
+      // to the next entry: the file after it is extracted at the long path.
       const distIntegrity = await calculateIntegrity(tarball);
       const pkg = await TestUtil.getFullPackage({
         name: 'path-traversal-package',
@@ -103,7 +105,7 @@ describe('test/core/service/PackageVersionFileService.test.ts', () => {
       const files = await service.syncPackageVersionFiles(packageVersion);
       assert.deepEqual(
         files.map((file) => file.path),
-        ['/package.json'],
+        [`/${'a'.repeat(120)}`, '/package.json'],
       );
 
       await service.syncPackageReadme(packageEntity, packageVersion);

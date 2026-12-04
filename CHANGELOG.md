@@ -1,5 +1,14 @@
 # Changelog
 
+## <small>4.37.11 (2026-12-04)</small>
+
+* fix: accept tokens containing hyphens in the Authorization header (#1221) ([5268758](https://github.com/cnpm/cnpmcore/commit/5268758)), closes [#1221](https://github.com/cnpm/cnpmcore/issues/1221) [#1144](https://github.com/cnpm/cnpmcore/issues/1144)
+* fix(deps): update dependency tar to v8 [security] (#1223) ([ed8a6db](https://github.com/cnpm/cnpmcore/commit/ed8a6db)), closes [#1223](https://github.com/cnpm/cnpmcore/issues/1223)
+* chore(deps): update actions/setup-node digest to 8fccf15 (#1222) ([b797ea8](https://github.com/cnpm/cnpmcore/commit/b797ea8)), closes [#1222](https://github.com/cnpm/cnpmcore/issues/1222)
+* chore(deps): update node.js to v26.14.0 (#1219) ([e0344ac](https://github.com/cnpm/cnpmcore/commit/e0344ac)), closes [#1219](https://github.com/cnpm/cnpmcore/issues/1219)
+* chore(deps): update zizmorcore/zizmor-action action to v0.9.0 (#1214) ([5ff5651](https://github.com/cnpm/cnpmcore/commit/5ff5651)), closes [#1214](https://github.com/cnpm/cnpmcore/issues/1214)
+* chore(deps): update zizmorcore/zizmor-action action to v0.9.2 (#1216) ([fe3ff7d](https://github.com/cnpm/cnpmcore/commit/fe3ff7d)), closes [#1216](https://github.com/cnpm/cnpmcore/issues/1216)
+
 ## <small>4.37.10 (2026-11-20)</small>
 
 * chore(deps): update docker/login-action action to v4.8.0 (#1198) ([d92f777](https://github.com/cnpm/cnpmcore/commit/d92f777)), closes [#1198](https://github.com/cnpm/cnpmcore/issues/1198)

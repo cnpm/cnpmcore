@@ -13,7 +13,7 @@ import { AbstractService } from '../../common/AbstractService.ts';
 import { Package as PackageEntity } from '../entity/Package.ts';
 import { isGranularToken, type Token } from '../entity/Token.ts';
 
-const BEARER_TOKEN_RE = /^Bearer ([\w.]+?)$/;
+const BEARER_TOKEN_RE = /^Bearer ([\w.-]+?)$/;
 
 @SingletonProto({
   accessLevel: AccessLevel.PUBLIC,
