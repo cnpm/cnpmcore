@@ -15,6 +15,8 @@ permissions:
 
 env:
   # Installs the vite-plus preview build that this draft tests. Remove before merging.
+  # utoo reads UTOO_REGISTRY; npm and npx read npm_config_registry.
+  UTOO_REGISTRY: https://registry-bridge.viteplus.dev/
   npm_config_registry: https://registry-bridge.viteplus.dev/
 
 jobs:
