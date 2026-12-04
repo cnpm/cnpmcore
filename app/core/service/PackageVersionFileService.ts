@@ -1,5 +1,4 @@
 import { randomUUID } from 'node:crypto';
-import type { Stats } from 'node:fs';
 import fs from 'node:fs/promises';
 import { basename, dirname, join } from 'node:path';
 
@@ -27,9 +26,9 @@ const CHECK_TIMEOUT = process.env.NODE_ENV === 'test' ? 1 : 60_000;
 const README_FILENAME_RE = /^README(\.\w{1,20})?$/i;
 const MARKDOWN_EXTENSION_RE = /\.m?a?r?k?d?o?w?n?$/i;
 
-// Extended tar headers can supply NUL bytes that filesystem APIs reject synchronously.
-function hasValidTarPath(path: string, entry: Stats | tar.ReadEntry) {
-  return !path.includes('\0') && !('linkpath' in entry && entry.linkpath?.includes('\0'));
+// Filesystem APIs reject paths and link targets that contain NUL bytes.
+function hasValidTarPath(path: string, entry: tar.ReadEntry) {
+  return !path.includes('\0') && !entry.linkpath?.includes('\0');
 }
 
 interface ExtractedPackageFile {
