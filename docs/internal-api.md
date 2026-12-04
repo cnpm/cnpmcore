@@ -1,8 +1,6 @@
 # CNPMCore Internal API Documentation
 
-Use the [OpenAPI specification](openapi.yaml) or its [JSON bundle](openapi.json)
-for routes, parameters and request schemas. The examples below use a placeholder
-registry URL and sample data. Replace them with your own values.
+This document provides comprehensive documentation for cnpmcore's internal APIs that allow direct HTTP requests without using the cnpm client. These APIs enable package synchronization, administration, and other advanced operations.
 
 ## Table of Contents
 
@@ -14,7 +12,7 @@ registry URL and sample data. Replace them with your own values.
 - [Registry Management API](#registry-management-api)
 - [Hook Management API](#hook-management-api)
 - [User Management API](#user-management-api)
-- [Complete sync workflow](#complete-sync-workflow)
+- [Common Schemas](#common-schemas)
 
 ## Authentication
 
@@ -36,18 +34,45 @@ The package sync functionality allows you to synchronize packages from external 
 
 ### Create Sync Task (Modern API)
 
-Use `skipDependencies` to fetch only the named package. To limit versions, pass
-`specificVersions` as a JSON-encoded array of version strings. Only administrators
-can force immediate execution or a history sync. See the [sync tests](../test/port/controller/PackageSyncController/createSyncTask.test.ts)
-for registry selection and download statistics.
+Trigger a package synchronization task.
+
+```
+PUT /-/package/:fullname/syncs
+```
 
 #### Authentication
 
-The server must allow synchronization. In `admin` mode, only an administrator can start a task.
+Required. Must be authenticated user.
 
 #### Parameters
 
 - `fullname` (string): Package name (can include scope, e.g., `@scope/package`)
+
+#### Request Body
+
+```json
+{
+  "skipDependencies": false,
+  "syncDownloadData": false,
+  "force": false,
+  "forceSyncHistory": false,
+  "tips": "Custom sync reason",
+  "registryName": "optional-source-registry",
+  "specificVersions": "[\"1.0.0\", \"1.0.1\"]"
+}
+```
+
+#### Request Body Schema
+
+| Field              | Type    | Required | Description                               |
+| ------------------ | ------- | -------- | ----------------------------------------- |
+| `skipDependencies` | boolean | No       | Skip syncing package dependencies         |
+| `syncDownloadData` | boolean | No       | Sync download statistics data             |
+| `force`            | boolean | No       | Force immediate execution (admin only)    |
+| `forceSyncHistory` | boolean | No       | Sync all historical versions (admin only) |
+| `tips`             | string  | No       | Custom reason/description for sync        |
+| `registryName`     | string  | No       | Source registry name                      |
+| `specificVersions` | string  | No       | JSON array of specific versions to sync   |
 
 #### Example Request
 
@@ -70,7 +95,7 @@ curl -X PUT \
 {
   "ok": true,
   "id": "sync-task-uuid",
-  "type": "sync_package",
+  "type": "package",
   "state": "waiting"
 }
 ```
@@ -78,6 +103,10 @@ curl -X PUT \
 ### Create Sync Task (Legacy API)
 
 Legacy endpoint for compatibility with cnpmjs.org.
+
+```
+PUT /:fullname/sync
+```
 
 #### Parameters
 
@@ -105,6 +134,10 @@ curl -X PUT \
 
 Check the status of a sync task.
 
+```
+GET /-/package/:fullname/syncs/:taskId
+```
+
 #### Parameters
 
 - `fullname` (string): Package name
@@ -123,7 +156,7 @@ curl -H "Authorization: Bearer your-token-here" \
 {
   "ok": true,
   "id": "sync-task-uuid",
-  "type": "sync_package",
+  "type": "package",
   "state": "success",
   "logUrl": "https://your-registry.com/-/package/lodash/syncs/sync-task-uuid/log"
 }
@@ -139,6 +172,10 @@ curl -H "Authorization: Bearer your-token-here" \
 ### Get Sync Task Log
 
 Retrieve the log for a sync task.
+
+```
+GET /-/package/:fullname/syncs/:taskId/log
+```
 
 #### Parameters
 
@@ -159,6 +196,10 @@ Returns the log content as plain text or redirects to log URL.
 ### Legacy Sync Status API
 
 Legacy endpoint for checking sync status.
+
+```
+GET /:fullname/sync/log/:taskId
+```
 
 #### Example Request
 
@@ -186,6 +227,10 @@ Manage and sync binary packages (like Node.js, Python, etc.).
 
 Get a list of all available binary packages.
 
+```
+GET /-/binary/
+```
+
 #### Example Request
 
 ```bash
@@ -212,6 +257,10 @@ curl https://your-registry.com/-/binary/
 
 Browse files in a binary package directory.
 
+```
+GET /-/binary/:binaryName/:subpath
+```
+
 #### Parameters
 
 - `binaryName` (string): Binary package name (e.g., "node", "python")
@@ -233,9 +282,33 @@ Manage authentication tokens for users.
 
 Create a new authentication token.
 
+```
+POST /-/npm/v1/tokens
+```
+
 #### Authentication
 
 Required. Must provide current password.
+
+#### Request Body
+
+```json
+{
+  "password": "current-password",
+  "readonly": false,
+  "automation": false,
+  "cidr_whitelist": ["127.0.0.1", "192.168.1.0/24"]
+}
+```
+
+#### Request Body Schema
+
+| Field            | Type    | Required | Description                         |
+| ---------------- | ------- | -------- | ----------------------------------- |
+| `password`       | string  | Yes      | Current user password (8-100 chars) |
+| `readonly`       | boolean | No       | Create read-only token              |
+| `automation`     | boolean | No       | Mark token for automation use       |
+| `cidr_whitelist` | array   | No       | IP address restrictions (max 10)    |
 
 #### Example Request
 
@@ -268,6 +341,10 @@ curl -X POST \
 ### List Tokens
 
 Get all tokens for the authenticated user.
+
+```
+GET /-/npm/v1/tokens
+```
 
 #### Authentication
 
@@ -305,6 +382,10 @@ curl -H "Authorization: Bearer your-token" \
 
 Remove an authentication token.
 
+```
+DELETE /-/npm/v1/tokens/token/:tokenKey
+```
+
 #### Authentication
 
 Required.
@@ -337,6 +418,10 @@ Administrative APIs for blocking and managing packages. Requires admin access.
 
 Block a package from being downloaded or published.
 
+```
+PUT /-/package/:fullname/blocks
+```
+
 #### Authentication
 
 Required. Admin access only.
@@ -344,6 +429,14 @@ Required. Admin access only.
 #### Parameters
 
 - `fullname` (string): Package name to block
+
+#### Request Body
+
+```json
+{
+  "reason": "Detailed reason for blocking this package"
+}
+```
 
 #### Example Request
 
@@ -370,6 +463,10 @@ curl -X PUT \
 ### Unblock Package
 
 Remove a block from a package.
+
+```
+DELETE /-/package/:fullname/blocks
+```
 
 #### Authentication
 
@@ -399,6 +496,10 @@ curl -X DELETE \
 
 Check if a package is blocked and why.
 
+```
+GET /-/package/:fullname/blocks
+```
+
 #### Parameters
 
 - `fullname` (string): Package name to check
@@ -427,6 +528,10 @@ Manage multiple npm registries and their configurations.
 
 Get all configured registries.
 
+```
+GET /-/registry
+```
+
 #### Query Parameters
 
 - `pageSize` (number): Results per page (1-100, default: 20)
@@ -449,16 +554,21 @@ curl "https://your-registry.com/-/registry?pageSize=10&pageIndex=0"
       "host": "https://registry.npmjs.org",
       "type": "npm",
       "userPrefix": "npm:",
-      "changeStream": "https://replicate.npmjs.com"
+      "changeStream": "https://replicate.npmjs.com",
+      "response": null
     }
   ],
-  "count": 1
+  "total": 1
 }
 ```
 
 ### Get Registry Details
 
 Get details for a specific registry.
+
+```
+GET /-/registry/:id
+```
 
 #### Parameters
 
@@ -474,9 +584,24 @@ curl https://your-registry.com/-/registry/npmjs
 
 Create a new registry configuration.
 
+```
+POST /-/registry
+```
+
 #### Authentication
 
 Required. Admin access only.
+
+#### Request Body
+
+```json
+{
+  "name": "Custom Registry",
+  "host": "https://my-custom-registry.com",
+  "changeStream": "https://my-custom-registry.com/_changes",
+  "type": "cnpm"
+}
+```
 
 #### Example Request
 
@@ -487,8 +612,7 @@ curl -X POST \
   -d '{
     "name": "Custom Registry",
     "host": "https://my-custom-registry.com",
-    "changeStream": "https://my-custom-registry.com/_changes",
-    "type": "cnpmcore"
+    "type": "cnpm"
   }' \
   https://your-registry.com/-/registry
 ```
@@ -497,15 +621,39 @@ curl -X POST \
 
 Manage webhooks that trigger on package events (publish, install, etc.).
 
-See the [hook tests](../test/port/controller/hook/HookController.test.ts) for complete requests and responses.
+**Base Path**: All hook endpoints use the base path `/-/npm`
 
 ### Create Hook
 
 Create a new webhook.
 
+```
+POST /-/npm/v1/hooks/hook
+```
+
 #### Authentication
 
 Required.
+
+#### Request Body
+
+```json
+{
+  "type": "package",
+  "name": "hook-name",
+  "endpoint": "https://your-webhook-endpoint.com/hook",
+  "secret": "webhook-secret-key"
+}
+```
+
+#### Request Body Schema
+
+| Field      | Type   | Required | Description                                       |
+| ---------- | ------ | -------- | ------------------------------------------------- |
+| `type`     | string | Yes      | Hook type (e.g., "package")                       |
+| `name`     | string | Yes      | Hook name (1-428 chars)                           |
+| `endpoint` | string | Yes      | Webhook URL (1-2048 chars)                        |
+| `secret`   | string | Yes      | Secret key for webhook verification (1-200 chars) |
 
 #### Example Request
 
@@ -541,6 +689,10 @@ curl -X POST \
 
 Update an existing webhook.
 
+```
+PUT /-/npm/v1/hooks/hook/:id
+```
+
 #### Authentication
 
 Required. Must be hook owner.
@@ -548,6 +700,15 @@ Required. Must be hook owner.
 #### Parameters
 
 - `id` (string): Hook ID
+
+#### Request Body
+
+```json
+{
+  "endpoint": "https://new-webhook-endpoint.com/hook",
+  "secret": "new-secret-key"
+}
+```
 
 #### Example Request
 
@@ -565,6 +726,10 @@ curl -X PUT \
 ### Delete Hook
 
 Remove a webhook.
+
+```
+DELETE /-/npm/v1/hooks/hook/:id
+```
 
 #### Authentication
 
@@ -600,6 +765,10 @@ curl -X DELETE \
 
 Get all hooks for the authenticated user.
 
+```
+GET /-/npm/v1/hooks
+```
+
 #### Authentication
 
 Required.
@@ -634,6 +803,10 @@ curl -H "Authorization: Bearer your-token" \
 
 Get details for a specific hook.
 
+```
+GET /-/npm/v1/hooks/hook/:id
+```
+
 #### Authentication
 
 Required. Must be hook owner.
@@ -657,9 +830,39 @@ Manage user accounts and authentication.
 
 Create a new user account or login existing user.
 
+```
+PUT /-/user/org.couchdb.user::username
+```
+
 #### Parameters
 
 - `username` (string): Username to create/login
+
+#### Request Body
+
+```json
+{
+  "_id": "org.couchdb.user:username",
+  "name": "username",
+  "password": "user-password",
+  "email": "user@example.com",
+  "type": "user",
+  "roles": [],
+  "date": "2024-01-01T12:00:00.000Z"
+}
+```
+
+#### Request Body Schema
+
+| Field      | Type   | Required | Description                            |
+| ---------- | ------ | -------- | -------------------------------------- |
+| `_id`      | string | Yes      | Must be "org.couchdb.user:" + username |
+| `name`     | string | Yes      | Username (1-100 chars)                 |
+| `password` | string | Yes      | Password (8-100 chars)                 |
+| `email`    | string | No       | Email address (valid email format)     |
+| `type`     | string | Yes      | Must be "user"                         |
+| `roles`    | array  | No       | User roles (usually empty)             |
+| `date`     | string | No       | Registration date                      |
 
 #### Example Request
 
@@ -706,6 +909,38 @@ curl -X PUT \
 - `409 Conflict`: User exists but email differs
 - `422 Unprocessable Entity`: Username mismatch in URL/body
 
+## Common Schemas
+
+### Error Response
+
+All APIs return errors in a consistent format:
+
+```json
+{
+  "error": "error_code",
+  "reason": "Human readable error message"
+}
+```
+
+### Common HTTP Status Codes
+
+- `200 OK`: Request successful
+- `201 Created`: Resource created successfully
+- `400 Bad Request`: Invalid request parameters
+- `401 Unauthorized`: Authentication required or invalid
+- `403 Forbidden`: Insufficient permissions
+- `404 Not Found`: Resource not found
+- `409 Conflict`: Resource already exists
+- `500 Internal Server Error`: Server error
+
+### Package Naming
+
+Package names follow npm naming conventions:
+
+- Unscoped: `package-name`
+- Scoped: `@scope/package-name`
+- Must match regex: `^(@[a-z0-9-~][a-z0-9-._~]*\/)?[a-z0-9-~][a-z0-9-._~]*$`
+
 ## Examples
 
 ### Complete Sync Workflow
@@ -737,6 +972,22 @@ curl -H "Authorization: Bearer your-token" \
 ### Batch Operations
 
 For multiple packages, send individual requests or implement your own batch processing script using these APIs.
+
+### Error Handling
+
+Always check the HTTP status code and response body for errors:
+
+```bash
+response=$(curl -s -w "%{http_code}" -H "Authorization: Bearer token" \
+  https://your-registry.com/-/package/nonexistent/syncs)
+http_code=$(echo "$response" | tail -c 4)
+body=$(echo "$response" | sed 's/...$//')
+
+if [ "$http_code" -ne 201 ]; then
+  echo "Error: $body"
+  exit 1
+fi
+```
 
 ## Rate Limiting
 
