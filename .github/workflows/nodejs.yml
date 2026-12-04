@@ -447,7 +447,7 @@ jobs:
         id: database
         background: true
         timeout-minutes: 3
-        run: bash ./prepare-database-postgresql.sh
+        run: ./node_modules/.bin/vp dotenv exec -- bash ./prepare-database-postgresql.sh
         env:
           POSTGRES_HOST: localhost
           POSTGRES_USER: postgres
@@ -502,7 +502,7 @@ jobs:
 
       # The database is ready; run coverage without the precov lifecycle hook.
       - name: Continuous Integration
-        run: ./node_modules/.bin/egg-bin cov --exclude "**/test/**"
+        run: ./node_modules/.bin/vp dotenv exec -- ./node_modules/.bin/egg-bin cov --exclude "**/test/**"
         env:
           EGG_FILE_PARALLELISM: true
           CNPMCORE_DATABASE_TYPE: PostgreSQL
@@ -566,7 +566,7 @@ jobs:
         id: database
         background: true
         timeout-minutes: 3
-        run: bash ./prepare-database-mysql.sh
+        run: ./node_modules/.bin/vp dotenv exec -- bash ./prepare-database-mysql.sh
 
       - name: Use Node.js ${{ matrix.node-version }}
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
@@ -587,7 +587,7 @@ jobs:
 
       # The database is ready; run coverage without the precov lifecycle hook.
       - name: Continuous Integration
-        run: ./node_modules/.bin/egg-bin cov --exclude "**/test/**"
+        run: ./node_modules/.bin/vp dotenv exec -- ./node_modules/.bin/egg-bin cov --exclude "**/test/**"
         env:
           EGG_FILE_PARALLELISM: true
           CNPMCORE_CONFIG_ENABLE_JSON_BUILDER: ${{ matrix.enableJSONBuilder }}
