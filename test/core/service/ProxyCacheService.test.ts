@@ -1,4 +1,4 @@
-import assert from 'node:assert';
+import assert from 'node:assert/strict';
 
 import { app, mock } from '@eggjs/mock/bootstrap';
 
@@ -118,18 +118,14 @@ describe('test/core/service/ProxyCacheService/index.test.ts', () => {
 
   describe('removeProxyCache()', () => {
     it('should remove cache', async () => {
-      await proxyCacheRepository.saveProxyCache(
-        ProxyCache.create({
-          fullname: 'foo-bar',
-          fileType: DIST_NAMES.ABBREVIATED,
-          version: '1.0.0',
-        }),
-      );
+      const key = ['foo-bar', DIST_NAMES.ABBREVIATED, '1.0.0'] as const;
+      const [fullname, fileType, version] = key;
+      await proxyCacheRepository.saveProxyCache(ProxyCache.create({ fullname, fileType, version }));
+      assert.ok(await proxyCacheRepository.findProxyCache(...key));
 
-      await proxyCacheService.removeProxyCache('foobar', DIST_NAMES.ABBREVIATED, '1.0.0');
+      await proxyCacheService.removeProxyCache(...key);
 
-      const resultAfter = await proxyCacheRepository.findProxyCache('foobar', DIST_NAMES.ABBREVIATED, '1.0.0');
-      assert.equal(resultAfter, undefined);
+      assert.equal(await proxyCacheRepository.findProxyCache(...key), null);
     });
   });
 

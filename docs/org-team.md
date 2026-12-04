@@ -392,31 +392,4 @@ npm access grant read-only @mycompany:frontend @mycompany/secret-lib \
 
 ## API 接口列表
 
-### npm CLI 兼容
-
-| 方法   | 路径                                 | 说明                         |
-| ------ | ------------------------------------ | ---------------------------- |
-| PUT    | `/-/org`                             | 创建 Org                     |
-| GET    | `/-/org/:orgName`                    | 查看 Org                     |
-| DELETE | `/-/org/:orgName`                    | 删除 Org                     |
-| GET    | `/-/org/:orgName/member`             | 查看 Org 成员                |
-| PUT    | `/-/org/:orgName/member`             | 添加 Org 成员                |
-| DELETE | `/-/org/:orgName/member/:username`   | 移除 Org 成员                |
-| PUT    | `/-/org/:orgName/team`               | 创建 Team                    |
-| GET    | `/-/org/:orgName/team`               | 查看 Team 列表               |
-| GET    | `/-/team/:orgName/:teamName`         | 查看 Team 信息               |
-| DELETE | `/-/team/:orgName/:teamName`         | 删除 Team                    |
-| GET    | `/-/team/:orgName/:teamName/user`    | 查看 Team 成员（字符串数组） |
-| PUT    | `/-/team/:orgName/:teamName/user`    | 添加 Team 成员               |
-| DELETE | `/-/team/:orgName/:teamName/user`    | 移除 Team 成员               |
-| GET    | `/-/team/:orgName/:teamName/package` | 查看 Team 包列表             |
-| PUT    | `/-/team/:orgName/:teamName/package` | 授权包访问                   |
-| DELETE | `/-/team/:orgName/:teamName/package` | 撤销包访问                   |
-
-### 私有接口（cnpmcore 扩展）
-
-| 方法  | 路径                                          | 说明                         | 备注                               |
-| ----- | --------------------------------------------- | ---------------------------- | ---------------------------------- |
-| GET   | `/-/team/:orgName/:teamName/member`           | 查看 Team 成员（含角色）     | 返回 `[{user, role}]`              |
-| PATCH | `/-/team/:orgName/:teamName/member/:username` | 修改 Team 成员角色           | Body `{role: "owner"\|"member"}`   |
-| GET   | `/-/org/:orgName/member/:username/team`       | 查看用户在 Org 中所属的 Team | 返回 `[{name, description, role}]` |
+完整的请求方法、路径和参数见 [OpenAPI 规范](openapi.yaml) 中的 `Organization` 和 `Team` 标签。

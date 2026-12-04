@@ -392,31 +392,4 @@ npm access grant read-only @mycompany:frontend @mycompany/secret-lib \
 
 ## API Endpoints
 
-### npm CLI Compatible
-
-| Method | Path                                 | Description                      |
-| ------ | ------------------------------------ | -------------------------------- |
-| PUT    | `/-/org`                             | Create org                       |
-| GET    | `/-/org/:orgName`                    | View org                         |
-| DELETE | `/-/org/:orgName`                    | Delete org                       |
-| GET    | `/-/org/:orgName/member`             | List org members                 |
-| PUT    | `/-/org/:orgName/member`             | Add org member                   |
-| DELETE | `/-/org/:orgName/member/:username`   | Remove org member                |
-| PUT    | `/-/org/:orgName/team`               | Create team                      |
-| GET    | `/-/org/:orgName/team`               | List teams                       |
-| GET    | `/-/team/:orgName/:teamName`         | View team                        |
-| DELETE | `/-/team/:orgName/:teamName`         | Delete team                      |
-| GET    | `/-/team/:orgName/:teamName/user`    | List team members (string array) |
-| PUT    | `/-/team/:orgName/:teamName/user`    | Add team member                  |
-| DELETE | `/-/team/:orgName/:teamName/user`    | Remove team member               |
-| GET    | `/-/team/:orgName/:teamName/package` | List team packages               |
-| PUT    | `/-/team/:orgName/:teamName/package` | Grant package access             |
-| DELETE | `/-/team/:orgName/:teamName/package` | Revoke package access            |
-
-### Private (cnpmcore extensions)
-
-| Method | Path                                          | Description                 | Notes                                 |
-| ------ | --------------------------------------------- | --------------------------- | ------------------------------------- |
-| GET    | `/-/team/:orgName/:teamName/member`           | List team members with role | Returns `[{user, role}]`              |
-| PATCH  | `/-/team/:orgName/:teamName/member/:username` | Update team member role     | Body `{role: "owner"\|"member"}`      |
-| GET    | `/-/org/:orgName/member/:username/team`       | List user's teams in org    | Returns `[{name, description, role}]` |
+See the `Organization` and `Team` tags in the [OpenAPI specification](openapi.yaml) for methods, paths, and parameters.
