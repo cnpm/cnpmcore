@@ -13,6 +13,12 @@ on:
 permissions:
   contents: read
 
+env:
+  # Installs the vite-plus preview build that this draft tests. Remove before merging.
+  # utoo reads UTOO_REGISTRY; npm and npx read npm_config_registry.
+  UTOO_REGISTRY: https://registry-bridge.viteplus.dev/
+  npm_config_registry: https://registry-bridge.viteplus.dev/
+
 jobs:
   zizmor:
     runs-on: ubuntu-latest
@@ -71,6 +77,8 @@ jobs:
             run: ut fmtcheck
           - name: Typecheck
             run: ut typecheck
+          - name: Check env schema
+            run: ut env:check
 
       - name: Check OpenAPI and its generated bundle
         run: |
@@ -494,7 +502,7 @@ jobs:
 
       # The database is ready; run coverage without the precov lifecycle hook.
       - name: Continuous Integration
-        run: ./node_modules/.bin/egg-bin cov --exclude "**/test/**"
+        run: ./node_modules/.bin/vp dotenv exec -- ./node_modules/.bin/egg-bin cov --exclude "**/test/**"
         env:
           EGG_FILE_PARALLELISM: true
           CNPMCORE_DATABASE_TYPE: PostgreSQL
@@ -579,7 +587,7 @@ jobs:
 
       # The database is ready; run coverage without the precov lifecycle hook.
       - name: Continuous Integration
-        run: ./node_modules/.bin/egg-bin cov --exclude "**/test/**"
+        run: ./node_modules/.bin/vp dotenv exec -- ./node_modules/.bin/egg-bin cov --exclude "**/test/**"
         env:
           EGG_FILE_PARALLELISM: true
           CNPMCORE_CONFIG_ENABLE_JSON_BUILDER: ${{ matrix.enableJSONBuilder }}
