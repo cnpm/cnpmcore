@@ -148,7 +148,7 @@
     "@vitest/coverage-v8": "5.1.2",
     "coffee": "^5.5.1",
     "typescript": "^7.0.2",
-    "vite-plus": "0.0.0-commit.54e0b42e6a38aa61b30d5eb56cc0967723e28518",
+    "vite-plus": "0.0.0-commit.1e65e4269a7cea61f0058d0674d64f3b6f5de0fb",
     "vitest": "5.1.2",
     "yaml": "^2.9.0"
   },
@@ -160,7 +160,7 @@
       "fast-xml-parser": "$fast-xml-parser"
     },
     "@vitest/coverage-v8": "$@vitest/coverage-v8",
-    "vite": "npm:@voidzero-dev/vite-plus-core@0.0.0-commit.54e0b42e6a38aa61b30d5eb56cc0967723e28518",
+    "vite": "npm:@voidzero-dev/vite-plus-core@0.0.0-commit.1e65e4269a7cea61f0058d0674d64f3b6f5de0fb",
     "vitest": "5.1.2"
   },
   "engines": {
