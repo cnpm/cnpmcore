@@ -860,6 +860,7 @@ export class PackageManagerService extends AbstractService {
   public async savePackageVersionManifest(pkgVersion: PackageVersion, mergeManifest: object, mergeAbbreviated: object) {
     await this._mergeManifestDist(pkgVersion.manifestDist, mergeManifest);
     await this._mergeManifestDist(pkgVersion.abbreviatedDist, mergeAbbreviated);
+    await this.packageRepository.savePackageVersion(pkgVersion);
   }
 
   public async savePackageVersionManifestWithBuilder(
