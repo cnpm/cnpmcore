@@ -1,1 +1,2 @@
 vp staged
+vp dotenv scan --staged

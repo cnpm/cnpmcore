@@ -22,7 +22,21 @@ npm run test
 
 本项目的外部服务依赖有：MySQL 数据库或 PostgreSQL 数据库、Redis 缓存服务。
 
-生成本地开发环境配置文件：
+cnpmcore 读取的环境变量都声明在 `.env.schema` 里，包括类型、说明和是否敏感。本地开发的配置值写在 `.env.local` 里（git 会忽略它）：
+
+```bash
+echo 'CNPMCORE_DATABASE_NAME=cnpmcore' >> .env.local
+```
+
+`npm run dev`、`npm run test` 等脚本会通过 `vp dotenv exec` 加载 `.env.local`，并在启动前按 `.env.schema` 校验。也可以单独检查和查看配置：
+
+```bash
+npx vp dotenv check                       # 校验配置，不打印值
+npx vp dotenv print                       # 打印配置，敏感值会被遮蔽
+npx vp dotenv explain CNPMCORE_DATABASE_TYPE  # 查看一个值的来源
+```
+
+需要用 Docker Compose 启动 Elasticsearch 时，再生成它读取的 `.env`：
 
 ```bash
 cp .env.example .env
