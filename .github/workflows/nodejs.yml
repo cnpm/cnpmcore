@@ -32,6 +32,24 @@ jobs:
           advanced-security: false
           annotations: true
 
+  workflow-autofix:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+
+    concurrency:
+      group: workflow-autofix-${{ github.workflow }}-#${{ github.event.pull_request.number || github.head_ref || github.ref }}
+      cancel-in-progress: true
+
+    steps:
+      - name: Checkout Git Source
+        uses: taiki-e/checkout-action@7d1e50e93dc4fb3bba58f85018fadf77898aee8b # v1
+
+      - name: Check workflow pinning, injection and credentials
+        uses: fitzyracing1/workflow-autofix@6758d7b1b36c1d39e8bbb98ac8e253fb427cc786 # v0.1.0
+        with:
+          mode: check
+          sponsor-note: false
+
   typecheck:
     runs-on: ubuntu-latest
 
