@@ -146,7 +146,7 @@
     "@vitest/coverage-v8": "5.1.2",
     "coffee": "^5.5.1",
     "typescript": "^7.0.2",
-    "vite-plus": "1.9.0",
+    "vite-plus": "1.10.0",
     "vitest": "5.1.2",
     "yaml": "^2.9.0"
   },
@@ -158,7 +158,7 @@
       "fast-xml-parser": "$fast-xml-parser"
     },
     "@vitest/coverage-v8": "$@vitest/coverage-v8",
-    "vite": "npm:@voidzero-dev/vite-plus-core@8.4.0",
+    "vite": "npm:@voidzero-dev/vite-plus-core@8.4.2000",
     "vitest": "5.1.2"
   },
   "engines": {
