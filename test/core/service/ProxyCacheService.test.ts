@@ -1,10 +1,13 @@
 import assert from 'node:assert/strict';
+import { hash } from 'node:crypto';
 
 import { app, mock } from '@eggjs/mock/bootstrap';
+import { vi } from 'vite-plus/test';
 
 import { NFSAdapter } from '../../../app/common/adapter/NFSAdapter.ts';
 import { DIST_NAMES } from '../../../app/core/entity/Package.ts';
 import { ProxyCache } from '../../../app/core/entity/ProxyCache.ts';
+import { CacheService } from '../../../app/core/service/CacheService.ts';
 import { ProxyCacheService } from '../../../app/core/service/ProxyCacheService.ts';
 import { TaskService } from '../../../app/core/service/TaskService.ts';
 import { ProxyCacheRepository } from '../../../app/repository/ProxyCacheRepository.ts';
@@ -167,23 +170,28 @@ describe('test/core/service/ProxyCacheService/index.test.ts', () => {
       assert.ok(log.includes('can not found record in repo'));
     });
 
-    it('should update success', async () => {
+    it('should serialize the updated manifest once for storage and cache', async () => {
       const taskService = await app.getEggObject(TaskService);
-      await proxyCacheRepository.saveProxyCache(
-        ProxyCache.create({
-          fullname: 'foobar',
-          fileType: DIST_NAMES.FULL_MANIFESTS,
-        }),
-      );
-      const task = await proxyCacheService.createTask(`foobar/${DIST_NAMES.FULL_MANIFESTS}`, {
-        fullname: 'foobar',
-        fileType: DIST_NAMES.FULL_MANIFESTS,
-      });
-      mock(proxyCacheService, 'getPackageVersionManifest', async () => ({
-        status: 200,
-        data: await TestUtil.readJSONFile(TestUtil.getFixtures('registry.npmjs.org/foobar.json')),
-      }));
+      const cacheService = await app.getEggObject(CacheService);
+      const nfsAdapter = await app.getEggObject(NFSAdapter);
+      const options = { fullname: 'foobar', fileType: DIST_NAMES.FULL_MANIFESTS };
+      const proxyCache = ProxyCache.create(options);
+      await proxyCacheRepository.saveProxyCache(proxyCache);
+      await cacheService.savePackageEtagAndManifests(options.fullname, true, 'old', Buffer.from('{}'));
+
+      const manifest = await TestUtil.readFixturesJSONFile('registry.npmjs.org/foobar.json');
+      const toJSON = vi.fn().mockReturnThis();
+      mock(proxyCacheService, 'getProxyResponse', async () => ({ status: 200, data: { ...manifest, toJSON } }));
+
+      const task = await proxyCacheService.createTask(`${options.fullname}/${options.fileType}`, options);
       await proxyCacheService.executeTask(task);
+
+      assert.equal(toJSON.mock.calls.length, 1);
+      const bytes = await nfsAdapter.getBytes(proxyCache.filePath);
+      assert.ok(bytes);
+      assert.deepEqual(await cacheService.getPackageManifests(options.fullname, true), Buffer.from(bytes));
+      assert.equal(await cacheService.getPackageEtag(options.fullname, true), hash('sha1', bytes));
+
       const stream = await taskService.findTaskLog(task);
       assert.ok(stream);
       const log = await TestUtil.readStreamToLog(stream);
