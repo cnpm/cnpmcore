@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { hash } from 'node:crypto';
 
 import { app, mock } from '@eggjs/mock/bootstrap';
 
@@ -843,6 +844,7 @@ describe('test/port/controller/package/ShowPackageController.test.ts', () => {
         .get(`/${name}`)
         .expect(200)
         .expect('content-type', 'application/json; charset=utf-8');
+      assert.equal(res.headers.etag, `W/"${hash('sha1', res.text)}"`);
       const shouldFixVersion = res.body.versions['2.0.0'];
       assert.equal(
         shouldFixVersion.dist.tarball,
@@ -940,7 +942,27 @@ describe('test/port/controller/package/ShowPackageController.test.ts', () => {
         .expect('content-type', 'application/json; charset=utf-8');
 
       const data = res.body as PackageManifestType;
+      assert.equal(data._source_registry_name, 'self');
+      assert.equal(res.headers.etag, `W/"${hash('sha1', res.text)}"`);
       assert.ok(Object.values(data.versions).every((v) => v && v._source_registry_name === 'self'));
+    });
+
+    it('should serialize the adjusted manifest once for the ETag and the response', async () => {
+      mock(app.config.cnpmcore.experimental, 'enableJSONBuilder', false);
+      mock(CacheService.prototype, 'getPackageEtag', async () => null);
+      let serializations = 0;
+      mock(DistRepository.prototype, 'readDistBytesToJSON', async () => ({
+        name,
+        versions: {},
+        toJSON() {
+          serializations++;
+          return this;
+        },
+      }));
+
+      const res = await app.httpRequest().get(`/${name}`).expect(200);
+      assert.equal(res.body._source_registry_name, 'self');
+      assert.equal(serializations, 1);
     });
 
     it('should not throw error if no versions', async () => {
@@ -1018,6 +1040,7 @@ describe('test/port/controller/package/ShowPackageController.test.ts', () => {
         .set('Accept', 'application/vnd.npm.install-v1+json');
       assert.ok(res.status === 200);
       assert.ok(res.body.description === 'cnpmcore mock json');
+      assert.equal(res.headers.etag, `W/${hash('sha1', res.text)}`);
       assert.ok(res.body.versions['1.0.0'].dist.tarball.includes(app.config.cnpmcore.registry));
     });
   });

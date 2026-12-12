@@ -12,6 +12,7 @@ import type { RequireAtLeastOne } from 'type-fest';
 import { AbstractService } from '../../common/AbstractService.ts';
 import {
   calculateIntegrity,
+  calculateShasum,
   type Integrity,
   detectInstallScript,
   formatTarball,
@@ -60,6 +61,11 @@ import type { RegistryManagerService } from './RegistryManagerService.ts';
 const TOTAL = '@@TOTAL@@';
 const SCOPE_TOTAL_PREFIX = '@@SCOPE@@:';
 const DESCRIPTION_LIMIT = 1024 * 10;
+
+function serializeManifest<T>(data: T, blockReason: string) {
+  const bytes = Buffer.from(JSON.stringify(data));
+  return { etag: `"${calculateShasum(bytes)}"`, data, bytes, blockReason };
+}
 
 export interface PublishPackageCmd {
   // maintainer: Maintainer;
@@ -1507,7 +1513,7 @@ export class PackageManagerService extends AbstractService {
     name: string,
     isFullManifests: boolean,
     isSync: boolean,
-  ) {
+  ): Promise<{ etag: string; data: T | null; bytes?: Buffer; blockReason: string }> {
     let etag = '';
     let blockReason = '';
     const pkg = await this.packageRepository.findPackage(scope, name);
@@ -1534,25 +1540,18 @@ export class PackageManagerService extends AbstractService {
     if (dist?.distId) {
       etag = `"${dist.shasum}"`;
       const data = (await this.distRepository.readDistBytesToJSON(dist)) as T;
-      let needCalculateIntegrity = false;
+      let changed = false;
       if (bugVersion) {
         const fixedVersions = await this.bugVersionService.fixPackageBugVersions(bugVersion, fullname, data);
-        if (fixedVersions.length > 0) {
-          // calculate integrity after fix bug version
-          needCalculateIntegrity = true;
-        }
+        changed = fixedVersions.length > 0;
       }
-      // set _source_registry_name in full manifestDist
       if (registry?.name && data._source_registry_name !== registry.name) {
         data._source_registry_name = registry.name;
-        // calculate integrity after set _source_registry_name
-        needCalculateIntegrity = true;
+        changed = true;
       }
 
-      if (needCalculateIntegrity) {
-        const distBytes = Buffer.from(JSON.stringify(data));
-        const distIntegrity = await calculateIntegrity(distBytes);
-        etag = `"${distIntegrity.shasum}"`;
+      if (changed) {
+        return serializeManifest(data, blockReason);
       }
       return { etag, data, blockReason };
     }
@@ -1571,10 +1570,7 @@ export class PackageManagerService extends AbstractService {
     if (bugVersion) {
       const fixedVersions = await this.bugVersionService.fixPackageBugVersions(bugVersion, fullname, manifests);
       if (fixedVersions.length > 0) {
-        // calculate integrity after fix bug version
-        const distBytes = Buffer.from(JSON.stringify(manifests));
-        const distIntegrity = await calculateIntegrity(distBytes);
-        etag = `"${distIntegrity.shasum}"`;
+        return serializeManifest(manifests, blockReason);
       }
     } else {
       dist = isFullManifests ? pkg.manifestsDist : pkg.abbreviatedsDist;
@@ -1612,26 +1608,16 @@ export class PackageManagerService extends AbstractService {
         this.logger.warn('[PackageManagerService] dist: %s not found', dist.distId);
         return { etag, data: null, blockReason };
       }
-      let needCalculateIntegrity = false;
-      // set _source_registry_name in full manifestDist
       const registry = await this.getSourceRegistry(pkg);
-      if (registry?.name && builder.getIn<string>(['_source_registry_name']) !== registry.name) {
-        builder.setIn(['_source_registry_name'], registry.name);
-        // calculate integrity after set _source_registry_name
-        needCalculateIntegrity = true;
+      const registryName = registry?.name;
+      const changed = registryName && builder.getIn<string>(['_source_registry_name']) !== registryName;
+      if (changed) {
+        builder.setIn(['_source_registry_name'], registryName);
       }
       // TODO: support bug version with builder
-      // if (bugVersion) {
-      //   const fixedVersions = await this.bugVersionService.fixPackageBugVersions(bugVersion, fullname, data.versions);
-      //   if (fixedVersions.length > 0) {
-      //     // calculate integrity after fix bug version
-      //     needCalculateIntegrity = true;
-      //   }
-      // }
       const data = builder.build();
-      if (needCalculateIntegrity) {
-        const distIntegrity = await calculateIntegrity(data);
-        etag = `"${distIntegrity.shasum}"`;
+      if (changed) {
+        etag = `"${calculateShasum(data)}"`;
       }
       return { etag, data, blockReason };
     }

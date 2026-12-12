@@ -16,7 +16,7 @@ import type { NFSAdapter } from '../../common/adapter/NFSAdapter.ts';
 import type { NPMRegistry } from '../../common/adapter/NPMRegistry.ts';
 import { ABBREVIATED_META_TYPE, PROXY_CACHE_DIR_NAME } from '../../common/constants.ts';
 import { TaskState, TaskType } from '../../common/enum/Task.ts';
-import { calculateIntegrity } from '../../common/PackageUtil.ts';
+import { calculateShasum } from '../../common/PackageUtil.ts';
 import type {
   AbbreviatedPackageJSONType,
   AbbreviatedPackageManifestType,
@@ -84,7 +84,7 @@ export class ProxyCacheService extends AbstractService {
         if (!nfsBytes) throw new Error('not found proxy cache, try again later.');
 
         const nfsBuffer = Buffer.from(nfsBytes);
-        const { shasum: etag } = await calculateIntegrity(nfsBytes);
+        const etag = calculateShasum(nfsBuffer);
         await this.cacheService.savePackageEtagAndManifests(fullname, isFullManifests, etag, nfsBuffer);
 
         const nfsString = nfsBuffer.toString();
@@ -199,13 +199,13 @@ export class ProxyCacheService extends AbstractService {
     const logs: string[] = [];
     const fullname = (task as CreateUpdateProxyCacheTask).data.fullname;
     const { fileType, version } = (task as CreateUpdateProxyCacheTask).data;
-    let cachedManifest;
+    let cacheBytes: Buffer;
     logs.push(`[${isoNow()}] 🚧🚧🚧🚧🚧 Start update "${fullname}-${fileType}" 🚧🚧🚧🚧🚧`);
     try {
       const cachedFiles = await this.proxyCacheRepository.findProxyCache(fullname, fileType);
       if (!cachedFiles) throw new Error('task params error, can not found record in repo.');
-      cachedManifest = await this.getRewrittenManifest<typeof fileType>(fullname, fileType);
-      await this.storeRewrittenManifest(cachedManifest, fullname, fileType);
+      const manifest = await this.getRewrittenManifest<typeof fileType>(fullname, fileType);
+      cacheBytes = await this.storeRewrittenManifest(manifest, fullname, fileType);
       ProxyCache.update(cachedFiles);
       await this.proxyCacheRepository.saveProxyCache(cachedFiles);
     } catch (error) {
@@ -225,8 +225,7 @@ export class ProxyCacheService extends AbstractService {
     const isFullManifests = fileType === DIST_NAMES.FULL_MANIFESTS;
     const cachedKey = await this.cacheService.getPackageEtag(fullname, isFullManifests);
     if (cachedKey) {
-      const cacheBytes = Buffer.from(JSON.stringify(cachedManifest));
-      const { shasum: etag } = await calculateIntegrity(cacheBytes);
+      const etag = calculateShasum(cacheBytes);
       await this.cacheService.savePackageEtagAndManifests(fullname, isFullManifests, etag, cacheBytes);
       logs.push(`[${isoNow()}] 🟢 Update Cache Success.`);
     }
@@ -317,6 +316,7 @@ export class ProxyCacheService extends AbstractService {
     }
     const nfsBytes = Buffer.from(JSON.stringify(manifest));
     await this.nfsAdapter.uploadBytes(storeKey, nfsBytes);
+    return nfsBytes;
   }
 
   async getProxyResponse(ctx: Partial<Context>, options?: HttpClientRequestOptions): Promise<HttpClientResponse> {

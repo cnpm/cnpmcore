@@ -1,7 +1,7 @@
 import { HTTPContext, Context, HTTPController, HTTPMethod, HTTPMethodEnum, HTTPParam, Inject } from 'egg';
 
 import { ABBREVIATED_META_TYPE, SyncMode } from '../../../common/constants.ts';
-import { FULLNAME_REG_STRING, getScopeAndName, calculateIntegrity } from '../../../common/PackageUtil.ts';
+import { FULLNAME_REG_STRING, getScopeAndName, calculateShasum } from '../../../common/PackageUtil.ts';
 import { isSyncWorkerRequest } from '../../../common/SyncUtil.ts';
 import { DIST_NAMES } from '../../../core/entity/Package.ts';
 import { BugVersionService } from '../../../core/service/BugVersionService.ts';
@@ -125,20 +125,17 @@ export class ShowPackageController extends AbstractController {
       const pkgManifest = this.proxyCacheService.replaceTarballUrl(sourceManifest, fileType);
 
       const nfsBytes = Buffer.from(JSON.stringify(pkgManifest));
-      const { shasum: etag } = await calculateIntegrity(nfsBytes);
-      return { data: nfsBytes, etag, blockReason: '' };
+      return { data: nfsBytes, etag: calculateShasum(nfsBytes), blockReason: '' };
     }
 
     // sync mode
-    let result: { etag: string; data: unknown; blockReason: string };
-    if (isFullManifests) {
-      result = await this.packageManagerService.listPackageFullManifests(scope, name, isSync);
-    } else {
-      result = await this.packageManagerService.listPackageAbbreviatedManifests(scope, name, isSync);
-    }
+    const { etag, data, bytes, blockReason } = isFullManifests
+      ? await this.packageManagerService.listPackageFullManifests(scope, name, isSync)
+      : await this.packageManagerService.listPackageAbbreviatedManifests(scope, name, isSync);
     return {
-      ...result,
-      data: result.data ? Buffer.from(JSON.stringify(result.data)) : null,
+      etag,
+      blockReason,
+      data: bytes ?? (data ? Buffer.from(JSON.stringify(data)) : null),
     };
   }
 
