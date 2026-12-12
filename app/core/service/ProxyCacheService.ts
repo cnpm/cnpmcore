@@ -103,7 +103,7 @@ export class ProxyCacheService extends AbstractService {
       }
     }
 
-    const manifest = await this.getRewrittenManifest<typeof fileType>(fullname, fileType);
+    const manifest = await this.getRewrittenManifest(fullname, fileType);
     this.backgroundTaskHelper.run(async () => {
       await this.storeRewrittenManifest(manifest, fullname, fileType);
       const cachedFiles = ProxyCache.create({ fullname, fileType });
@@ -197,14 +197,13 @@ export class ProxyCacheService extends AbstractService {
 
   async executeTask(task: Task) {
     const logs: string[] = [];
-    const fullname = (task as CreateUpdateProxyCacheTask).data.fullname;
-    const { fileType, version } = (task as CreateUpdateProxyCacheTask).data;
+    const { fullname, fileType, version } = (task as CreateUpdateProxyCacheTask).data;
     let cacheBytes: Buffer;
     logs.push(`[${isoNow()}] 🚧🚧🚧🚧🚧 Start update "${fullname}-${fileType}" 🚧🚧🚧🚧🚧`);
     try {
       const cachedFiles = await this.proxyCacheRepository.findProxyCache(fullname, fileType);
       if (!cachedFiles) throw new Error('task params error, can not found record in repo.');
-      const manifest = await this.getRewrittenManifest<typeof fileType>(fullname, fileType);
+      const manifest = await this.getRewrittenManifest(fullname, fileType);
       cacheBytes = await this.storeRewrittenManifest(manifest, fullname, fileType);
       ProxyCache.update(cachedFiles);
       await this.proxyCacheRepository.saveProxyCache(cachedFiles);
@@ -223,8 +222,8 @@ export class ProxyCacheService extends AbstractService {
     }
     logs.push(`[${isoNow()}] 🟢 Update Success.`);
     const isFullManifests = fileType === DIST_NAMES.FULL_MANIFESTS;
-    const cachedKey = await this.cacheService.getPackageEtag(fullname, isFullManifests);
-    if (cachedKey) {
+    const cachedEtag = await this.cacheService.getPackageEtag(fullname, isFullManifests);
+    if (cachedEtag) {
       const etag = calculateShasum(cacheBytes);
       await this.cacheService.savePackageEtagAndManifests(fullname, isFullManifests, etag, cacheBytes);
       logs.push(`[${isoNow()}] 🟢 Update Cache Success.`);
@@ -296,9 +295,7 @@ export class ProxyCacheService extends AbstractService {
       }
     }
 
-    // replace tarball url
-    const manifest = this.replaceTarballUrl(responseResult?.data, fileType);
-    return manifest;
+    return this.replaceTarballUrl(responseResult?.data, fileType);
   }
 
   private async storeRewrittenManifest(
@@ -306,7 +303,7 @@ export class ProxyCacheService extends AbstractService {
     manifest: any,
     fullname: string,
     fileType: DIST_NAMES,
-  ) {
+  ): Promise<Buffer> {
     let storeKey: string;
     if (isPkgManifest(fileType)) {
       storeKey = `/${PROXY_CACHE_DIR_NAME}/${fullname}/${fileType}`;

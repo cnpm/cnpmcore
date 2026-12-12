@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { hash } from 'node:crypto';
 
 import { app, mock } from '@eggjs/mock/bootstrap';
+import { vi } from 'vite-plus/test';
 
 import { SyncMode } from '../../../../app/common/constants.ts';
 import { BugVersion } from '../../../../app/core/entity/BugVersion.ts';
@@ -950,19 +951,12 @@ describe('test/port/controller/package/ShowPackageController.test.ts', () => {
     it('should serialize the adjusted manifest once for the ETag and the response', async () => {
       mock(app.config.cnpmcore.experimental, 'enableJSONBuilder', false);
       mock(CacheService.prototype, 'getPackageEtag', async () => null);
-      let serializations = 0;
-      mock(DistRepository.prototype, 'readDistBytesToJSON', async () => ({
-        name,
-        versions: {},
-        toJSON() {
-          serializations++;
-          return this;
-        },
-      }));
+      const toJSON = vi.fn().mockReturnThis();
+      mock(DistRepository.prototype, 'readDistBytesToJSON', async () => ({ name, versions: {}, toJSON }));
 
       const res = await app.httpRequest().get(`/${name}`).expect(200);
       assert.equal(res.body._source_registry_name, 'self');
-      assert.equal(serializations, 1);
+      assert.equal(toJSON.mock.calls.length, 1);
     });
 
     it('should not throw error if no versions', async () => {

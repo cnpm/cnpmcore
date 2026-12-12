@@ -115,28 +115,30 @@ export class ShowPackageController extends AbstractController {
       }
     }
 
-    const [scope, name] = getScopeAndName(fullname);
     if (this.config.cnpmcore.syncMode === SyncMode.proxy) {
-      // proxy mode
       const fileType = isFullManifests ? DIST_NAMES.FULL_MANIFESTS : DIST_NAMES.ABBREVIATED_MANIFESTS;
       const { data: sourceManifest } = await this.proxyCacheService.getProxyResponse(ctx, {
         dataType: 'json',
       });
       const pkgManifest = this.proxyCacheService.replaceTarballUrl(sourceManifest, fileType);
 
-      const nfsBytes = Buffer.from(JSON.stringify(pkgManifest));
-      return { data: nfsBytes, etag: calculateShasum(nfsBytes), blockReason: '' };
+      const data = Buffer.from(JSON.stringify(pkgManifest));
+      return { data, etag: calculateShasum(data), blockReason: '' };
     }
 
-    // sync mode
-    const { etag, data, bytes, blockReason } = isFullManifests
+    const [scope, name] = getScopeAndName(fullname);
+    const {
+      etag,
+      data: manifest,
+      bytes,
+      blockReason,
+    } = isFullManifests
       ? await this.packageManagerService.listPackageFullManifests(scope, name, isSync)
       : await this.packageManagerService.listPackageAbbreviatedManifests(scope, name, isSync);
-    return {
-      etag,
-      blockReason,
-      data: bytes ?? (data ? Buffer.from(JSON.stringify(data)) : null),
-    };
+    if (bytes) return { etag, blockReason, data: bytes };
+
+    const data = manifest ? Buffer.from(JSON.stringify(manifest)) : null;
+    return { etag, blockReason, data };
   }
 
   private async getFullManifestsBytesWithJSONBuilder(fullname: string, isFullManifests: boolean) {
