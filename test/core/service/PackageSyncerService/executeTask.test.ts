@@ -2847,6 +2847,14 @@ describe('test/core/service/PackageSyncerService/executeTask.test.ts', () => {
       const pkgVersion = await packageRepository.findPackageVersion(pkg.packageId, '2.0.0');
       assert.ok(pkgVersion);
       await packageManagerService.savePackageVersionManifest(pkgVersion, {}, { cpu: undefined, libc: ['glibc'] });
+      const persistedPkgVersion = await packageRepository.findPackageVersion(pkg.packageId, '2.0.0');
+      assert.ok(persistedPkgVersion);
+      assert.equal(persistedPkgVersion.manifestDist.size, pkgVersion.manifestDist.size);
+      assert.equal(persistedPkgVersion.manifestDist.shasum, pkgVersion.manifestDist.shasum);
+      assert.equal(persistedPkgVersion.manifestDist.integrity, pkgVersion.manifestDist.integrity);
+      assert.equal(persistedPkgVersion.abbreviatedDist.size, pkgVersion.abbreviatedDist.size);
+      assert.equal(persistedPkgVersion.abbreviatedDist.shasum, pkgVersion.abbreviatedDist.shasum);
+      assert.equal(persistedPkgVersion.abbreviatedDist.integrity, pkgVersion.abbreviatedDist.integrity);
       assert.ok(pkg);
       await packageManagerService.refreshPackageChangeVersionsToDists(pkg, ['2.0.0']);
       abbreviatedManifests = await packageManagerService.listPackageAbbreviatedManifests('', name);
