@@ -1,5 +1,15 @@
 # Changelog
 
+## <small>4.37.12 (2026-12-13)</small>
+
+* perf: reuse package manifest buffers for ETags and caching (#1232) ([eeccaf3](https://github.com/cnpm/cnpmcore/commit/eeccaf3)), closes [#1232](https://github.com/cnpm/cnpmcore/issues/1232)
+* chore: replace duplicate agent guidance with automated checks (#1224) ([b1670a1](https://github.com/cnpm/cnpmcore/commit/b1670a1)), closes [#1224](https://github.com/cnpm/cnpmcore/issues/1224)
+* chore(deps): update fitzyracing1/workflow-autofix action to v0.2.1 (#1228) ([7f65c43](https://github.com/cnpm/cnpmcore/commit/7f65c43)), closes [#1228](https://github.com/cnpm/cnpmcore/issues/1228)
+* chore(deps): update node.js to v26.15.0 (#1230) ([c209f99](https://github.com/cnpm/cnpmcore/commit/c209f99)), closes [#1230](https://github.com/cnpm/cnpmcore/issues/1230)
+* chore(deps): update vite-plus related packages (#1209) ([273ad74](https://github.com/cnpm/cnpmcore/commit/273ad74)), closes [#1209](https://github.com/cnpm/cnpmcore/issues/1209)
+* chore(deps): update vite-plus related packages (#1229) ([b3f0625](https://github.com/cnpm/cnpmcore/commit/b3f0625)), closes [#1229](https://github.com/cnpm/cnpmcore/issues/1229)
+* ci: add workflow-autofix check (#1227) ([c0a2818](https://github.com/cnpm/cnpmcore/commit/c0a2818)), closes [#1227](https://github.com/cnpm/cnpmcore/issues/1227)
+
 ## <small>4.37.11 (2026-12-04)</small>
 
 * fix: accept tokens containing hyphens in the Authorization header (#1221) ([5268758](https://github.com/cnpm/cnpmcore/commit/5268758)), closes [#1221](https://github.com/cnpm/cnpmcore/issues/1221) [#1144](https://github.com/cnpm/cnpmcore/issues/1144)
