@@ -1,3 +1,4 @@
+import { hash } from 'node:crypto';
 import { createReadStream } from 'node:fs';
 
 import { fromData, fromStream, type HashLike } from 'ssri';
@@ -38,6 +39,10 @@ export function getPrefixedName(prefix: string, username: string): string {
 export interface Integrity {
   integrity: string;
   shasum: string;
+}
+
+export function calculateShasum(bytes: Uint8Array): string {
+  return hash('sha1', bytes);
 }
 
 export async function calculateIntegrity(contentOrFile: Uint8Array | string): Promise<Integrity> {
