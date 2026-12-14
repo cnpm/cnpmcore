@@ -10,7 +10,7 @@ on:
 jobs:
   release:
     name: Node.js
-    uses: artusjs/github-actions/.github/workflows/node-release.yml@v1
+    uses: artusjs/github-actions/.github/workflows/node-release.yml@117b21fa79cd9e17650b4584591e5bd6c7cb9fe8 # v1
     secrets:
       NPM_TOKEN: ${{ secrets.NPM_TOKEN }}
       GIT_TOKEN: ${{ secrets.GIT_TOKEN }}
