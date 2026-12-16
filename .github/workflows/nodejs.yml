@@ -48,7 +48,7 @@ jobs:
         uses: fitzyracing1/workflow-autofix@841368b11a5d448c0526a0705d722b455690529b # v0.3.0
         with:
           mode: check
-          sponsor-note: false
+          sponsor-note: true
 
   typecheck:
     runs-on: ubuntu-latest
