@@ -20,6 +20,7 @@ import {
   getScopeAndName,
   hasShrinkWrapInTgz,
 } from '../../common/PackageUtil.ts';
+import type { ChangeRepository } from '../../repository/ChangeRepository.ts';
 import type { DistRepository } from '../../repository/DistRepository.ts';
 import type {
   AbbreviatedPackageJSONType,
@@ -33,12 +34,15 @@ import type { PackageVersionBlockRepository } from '../../repository/PackageVers
 import type { PackageVersionDownloadRepository } from '../../repository/PackageVersionDownloadRepository.ts';
 import type { PackageVersionFileRepository } from '../../repository/PackageVersionFileRepository.ts';
 import { isDuplicateKeyError } from '../../repository/util/ErrorUtil.ts';
+import { Change } from '../entity/Change.ts';
 import type { Dist } from '../entity/Dist.ts';
+import { HookEvent } from '../entity/HookEvent.ts';
 import { Package } from '../entity/Package.ts';
 import { PackageTag } from '../entity/PackageTag.ts';
 import { PackageVersion } from '../entity/PackageVersion.ts';
 import { PackageVersionBlock, PACKAGE_VERSION_BLOCK_TYPE_BUFFER } from '../entity/PackageVersionBlock.ts';
 import type { Registry } from '../entity/Registry.ts';
+import { Task } from '../entity/Task.ts';
 import type { User } from '../entity/User.ts';
 import {
   PACKAGE_ADDED,
@@ -124,6 +128,8 @@ export class PackageManagerService extends AbstractService {
   private readonly bugVersionService: BugVersionService;
   @Inject()
   private readonly cacheService: CacheService;
+  @Inject()
+  private readonly changeRepository: ChangeRepository;
   @Inject()
   private readonly distRepository: DistRepository;
   @Inject()
@@ -979,9 +985,9 @@ export class PackageManagerService extends AbstractService {
     try {
       const bytes = await this.distRepository.readDistBytesToBuffer(dist);
       if (!bytes?.length) return;
-      const manifest = JSON.parse(bytes.toString()) as PackageManifestType;
+      const manifest = JSON.parse(bytes.toString()) as PackageManifestType & { changeId?: string };
       for (const version of Object.keys(manifest?.versions ?? {})) knownVersions?.add(version);
-      if (manifest?.time?.unpublished) return { time: manifest.time, bytes };
+      if (manifest?.time?.unpublished) return { time: manifest.time, bytes, changeId: manifest.changeId };
     } catch (err) {
       // A missing or invalid manifest must not prevent removal of the remaining files.
       if (err.status === 404 || err.code === 'ENOENT') return;
@@ -1004,28 +1010,31 @@ export class PackageManagerService extends AbstractService {
     }
     await this.packageRepository.removeUnpublishedPackageMetadata(pkg.packageId);
 
-    // Old releases left stale tags and checksums after notifying subscribers. Only a pending
-    // write distinguishes an interrupted unpublish from a completed one with stale metadata.
+    // Either surviving manifest can repair the other. A pending operation takes precedence
+    // because the worker may have stopped between writing the manifests and recording the change.
     const pending = { path: `/pending-unpublishes/${pkg.packageId}.json` };
     const previous = versions.length === 0 ? await this._readManifestForUnpublish(pending) : undefined;
-    const completed = versions.length === 0 && full && abbreviated && !previous;
-    const time = previous?.time ?? (completed ? full.time : undefined);
+    const completed = versions.length === 0 && !previous ? (full ?? abbreviated) : undefined;
+    const originalTime = previous?.time ?? completed?.time;
+    const time = {
+      created: originalTime?.created ?? pkg.createdAt,
+      modified: originalTime?.modified ?? pkg.updatedAt,
+      unpublished: originalTime?.unpublished ?? new Date(),
+    };
     const bytes = Buffer.from(
       JSON.stringify({
         _id: pkg.fullname,
         name: pkg.fullname,
-        time: {
-          created: time?.created ?? pkg.createdAt,
-          modified: time?.modified ?? pkg.updatedAt,
-          unpublished: time?.unpublished ?? new Date(),
-        },
+        time,
         'dist-tags': {},
       }),
     );
     const info = { size: bytes.length, ...(await calculateIntegrity(bytes)) };
-    if (!completed && !previous) {
-      // Persist the original timestamp outside the public manifests until both database writes succeed.
-      await this.distRepository.saveDist(pending, bytes);
+    const change = Change.create({ type: PACKAGE_UNPUBLISHED, targetName: pkg.fullname, data: {} });
+    if (previous?.changeId) {
+      change.changeId = previous.changeId;
+    } else if (!completed) {
+      await this.distRepository.saveDist(pending, Buffer.from(JSON.stringify({ time, changeId: change.changeId })));
     }
     const descriptionChanged = !!pkg.description;
     pkg.description = '';
@@ -1038,17 +1047,38 @@ export class PackageManagerService extends AbstractService {
       const isFull = dist === pkg.manifestsDist;
       if (!manifest?.bytes.equals(bytes)) await this.distRepository.saveDist(dist, bytes);
       const matches = dist.size === info.size && dist.shasum === info.shasum && dist.integrity === info.integrity;
-      if (completed && matches && !(isFull && descriptionChanged)) continue;
+      if (completed && dist.id && matches && !(isFull && descriptionChanged)) continue;
       Object.assign(dist, info);
       await this.packageRepository.savePackageDist(pkg, isFull);
     }
-    await this.cacheService.removeCache(pkg.fullname);
+    try {
+      await this.cacheService.removeCache(pkg.fullname);
+    } catch (err) {
+      // A new unpublish also clears the cache in its event handler. A repair has no second attempt.
+      if (completed) throw err;
+      this.logger.warn(
+        '[packageManagerService.unpublishPackage] Cache cleanup failed for %s: %s',
+        pkg.fullname,
+        err.message,
+      );
+    }
     if (completed) {
       this.logger.info(`[packageManagerService.unpublishPackage:skip] ${pkg.packageId} already unpublished`);
       return 0;
     }
-    await this.distRepository.destroyDist(pending);
-    this.eventBus.emit(PACKAGE_UNPUBLISHED, pkg.fullname);
+    const hookTask = this.config.cnpmcore.hookEnable
+      ? Task.createCreateHookTask(HookEvent.createUnpublishEvent(pkg.fullname, change.changeId))
+      : undefined;
+    if (await this.changeRepository.addChangeOnce(change, hookTask)) {
+      this.eventBus.emit(PACKAGE_UNPUBLISHED, pkg.fullname, { hookTask });
+    }
+    // Storage may finish the delete even if the response is lost. A surviving marker
+    // will reuse the committed change ID on the next attempt.
+    try {
+      await this.distRepository.destroyDist(pending);
+    } catch (err) {
+      this.logger.warn('[packageManagerService.unpublishPackage] Cannot clear %s: %s', pending.path, err.message);
+    }
     this.logger.info(
       '[packageManagerService.unpublishPackage:success] packageId: %s, fullname: %s',
       pkg.packageId,

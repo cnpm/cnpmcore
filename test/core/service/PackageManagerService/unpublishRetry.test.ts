@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 
 import { app, mock } from '@eggjs/mock/bootstrap';
 
+import { NFSAdapter } from '../../../../app/common/adapter/NFSAdapter.ts';
 import { TaskType } from '../../../../app/common/enum/Task.ts';
 import { calculateIntegrity } from '../../../../app/common/PackageUtil.ts';
 import type { Package } from '../../../../app/core/entity/Package.ts';
@@ -9,6 +10,7 @@ import { PACKAGE_UNPUBLISHED, PACKAGE_VERSION_ADDED } from '../../../../app/core
 import { CacheService } from '../../../../app/core/service/CacheService.ts';
 import { PackageManagerService } from '../../../../app/core/service/PackageManagerService.ts';
 import { PackageSearchService } from '../../../../app/core/service/PackageSearchService.ts';
+import { TaskService } from '../../../../app/core/service/TaskService.ts';
 import { DistRepository } from '../../../../app/repository/DistRepository.ts';
 import { Change } from '../../../../app/repository/model/Change.ts';
 import { Task } from '../../../../app/repository/model/Task.ts';
@@ -20,6 +22,7 @@ describe('test/core/service/PackageManagerService/unpublishRetry.test.ts', () =>
   let packages: PackageRepository;
   let dists: DistRepository;
   let manager: PackageManagerService;
+  let tasks: TaskService;
   let events: Promise<unknown>[];
   let searchRemovals: string[];
 
@@ -33,6 +36,7 @@ describe('test/core/service/PackageManagerService/unpublishRetry.test.ts', () =>
     packages = await app.getEggObject(PackageRepository);
     dists = await app.getEggObject(DistRepository);
     manager = await app.getEggObject(PackageManagerService);
+    tasks = await app.getEggObject(TaskService);
     const waiter = await app.getEventWaiter();
     const added = waiter.await(PACKAGE_VERSION_ADDED);
     await TestUtil.createPackage({ name: targetName, version: '1.1.0', description: 'A test module' });
@@ -59,6 +63,7 @@ describe('test/core/service/PackageManagerService/unpublishRetry.test.ts', () =>
     assert.equal(events.length, count);
     assert.equal((await Change.find({ targetName, type: PACKAGE_UNPUBLISHED })).length, count);
     assert.equal((await Task.find({ targetName, type: TaskType.CreateHook })).length, count);
+    assert.equal(await tasks.getTaskQueueLength(TaskType.CreateHook), count);
     assert.deepEqual(searchRemovals, Array(count).fill(targetName));
   }
 
@@ -78,6 +83,8 @@ describe('test/core/service/PackageManagerService/unpublishRetry.test.ts', () =>
       assert.equal(dist.shasum, shasum);
       assert.equal(dist.integrity, integrity);
     }
+    assert.ok(unpublished);
+    return unpublished;
   }
 
   it('cleans up a legacy unpublish without changing its time or notifying subscribers again', async () => {
@@ -111,6 +118,78 @@ describe('test/core/service/PackageManagerService/unpublishRetry.test.ts', () =>
     assert.deepEqual(await manager.distTags(pkg), {});
     assert.equal((await reload()).description, '');
     await assertManifests(unpublished);
+  });
+
+  for (const missing of ['full', 'abbreviated']) {
+    it(`repairs a missing ${missing} manifest without changing the unpublish time or notifying again`, async () => {
+      await manager.unpublishPackage(await reload());
+      await assertNotifications(1);
+      const unpublished = await assertManifests();
+      const pkg = await reload();
+      const dist = missing === 'full' ? pkg.manifestsDist : pkg.abbreviatedsDist;
+      assert.ok(dist);
+      await dists.destroyDist(dist);
+
+      await manager.unpublishPackage(await reload());
+      await assertNotifications(1);
+      await assertManifests(unpublished);
+    });
+  }
+
+  it('recreates a missing manifest record after an earlier unpublish', async () => {
+    await manager.unpublishPackage(await reload());
+    await assertNotifications(1);
+    const unpublished = await assertManifests();
+    await packages.removePackageDist(await reload(), false);
+
+    const pkg = await packages.findPackage('@cnpm', 'unpublish-retry');
+    assert.ok(pkg && !pkg.abbreviatedsDist?.path);
+    await manager.unpublishPackage(pkg);
+    await assertNotifications(1);
+    await assertManifests(unpublished);
+  });
+
+  for (const when of ['before', 'after']) {
+    it(`notifies once when storage times out ${when} deleting the pending marker`, async () => {
+      const pkg = await reload();
+      const marker = `/pending-unpublishes/${pkg.packageId}.json`;
+      const nfs = await app.getEggObject(NFSAdapter);
+      const remove = nfs.remove.bind(nfs);
+      let timedOut = false;
+      mock(nfs, 'remove', async (key: string) => {
+        if (key !== marker || timedOut) return await remove(key);
+        timedOut = true;
+        if (when === 'after') await remove(key);
+        throw Object.assign(new Error('marker deletion timed out'), { code: 'ETIMEDOUT' });
+      });
+
+      await manager.unpublishPackage(pkg);
+      await assertNotifications(1);
+      assert.ok(timedOut);
+      const unpublished = await assertManifests();
+
+      await manager.unpublishPackage(await reload());
+      await assertNotifications(1);
+      await assertManifests(unpublished);
+      const bytes = await nfs.getBytes(marker).catch((err) => assert.equal(err.status, 404));
+      assert.equal(bytes, undefined);
+    });
+  }
+
+  it('rolls back the change if the webhook task cannot be saved', async () => {
+    const create = Task.create.bind(Task);
+    let failOnce = true;
+    mock(Task, 'create', async (...args: unknown[]) => {
+      if (failOnce) {
+        failOnce = false;
+        throw new Error('webhook task write failed');
+      }
+      return Reflect.apply(create, Task, args);
+    });
+    await assert.rejects(manager.unpublishPackage(await reload()), /webhook task write failed/);
+    await assertNotifications(0);
+    await manager.unpublishPackage(await reload());
+    await assertNotifications(1);
   });
 
   it('finishes the last database write and emits exactly one event on retry', async () => {

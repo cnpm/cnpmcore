@@ -8,6 +8,7 @@ import type { User } from '../entity/User.ts';
 import type { TaskService } from '../service/TaskService.ts';
 import {
   type PackageMetaChange,
+  type RecordedUnpublish,
   PACKAGE_MAINTAINER_CHANGED,
   PACKAGE_MAINTAINER_REMOVED,
   PACKAGE_META_CHANGED,
@@ -46,7 +47,13 @@ class ChangesStreamEvent {
 
 @Event(PACKAGE_UNPUBLISHED)
 export class PackageUnpublishedChangesStreamEvent extends ChangesStreamEvent {
-  async handle(fullname: string) {
+  async handle(fullname: string, recorded?: RecordedUnpublish) {
+    // The manager commits both rows before clearing the pending marker. Keep queue delivery
+    // deferred until the sync task releases its events.
+    if (recorded) {
+      if (recorded.hookTask) await this.taskService.enqueueSavedTask(recorded.hookTask);
+      return;
+    }
     const change = await this.addChange(PACKAGE_UNPUBLISHED, fullname, {});
     if (this.hookEnable) {
       const task = Task.createCreateHookTask(HookEvent.createUnpublishEvent(fullname, change.changeId));

@@ -2,6 +2,11 @@ import assert from 'node:assert/strict';
 
 import { app, mock } from '@eggjs/mock/bootstrap';
 
+import { TaskType } from '../../../../app/common/enum/Task.ts';
+import { PACKAGE_UNPUBLISHED, PACKAGE_VERSION_ADDED } from '../../../../app/core/event/index.ts';
+import { CacheService } from '../../../../app/core/service/CacheService.ts';
+import { Change } from '../../../../app/repository/model/Change.ts';
+import { Task } from '../../../../app/repository/model/Task.ts';
 import { PackageRepository } from '../../../../app/repository/PackageRepository.ts';
 import { TestUtil, type TestUser } from '../../../../test/TestUtil.ts';
 
@@ -197,6 +202,53 @@ describe('test/port/controller/package/RemovePackageVersionController.test.ts', 
 
       res = await app.httpRequest().get(`/${pkg.name}`).expect(200);
       assert.ok(res.body['dist-tags'].latest === '2.0.0');
+    });
+
+    it('should notify once when Redis fails to clear the ETag on the last private version', async () => {
+      const targetName = '@cnpm/unpublish-cache';
+      const pkg = await TestUtil.getFullPackage({ name: targetName, version: '1.0.0' });
+      const waiter = await app.getEventWaiter();
+      const added = waiter.await(PACKAGE_VERSION_ADDED);
+      const { body } = await app
+        .httpRequest()
+        .put(`/${targetName}`)
+        .set('authorization', publisher.authorization)
+        .set('user-agent', publisher.ua)
+        .send(pkg)
+        .expect(201);
+      await added;
+      const remove = () =>
+        app
+          .httpRequest()
+          .delete(`/${targetName}/-/unpublish-cache-1.0.0.tgz/-rev/${body.rev}`)
+          .set('authorization', publisher.authorization)
+          .set('npm-command', 'unpublish')
+          .set('user-agent', publisher.ua);
+
+      mock(app.config.cnpmcore, 'hookEnable', true);
+      const cache = await app.getEggObject(CacheService);
+      await cache.savePackageEtagAndManifests(targetName, true, 'old', Buffer.from('{}'));
+      const del = app.redis.del.bind(app.redis);
+      let failOnce = true;
+      mock(app.redis, 'del', async (key: string) => {
+        if (failOnce && key === `${targetName}|full:etag`) {
+          failOnce = false;
+          throw new Error('Redis DEL failed');
+        }
+        return await del(key);
+      });
+
+      const unpublished = waiter.await(PACKAGE_UNPUBLISHED);
+      await remove().expect(200);
+      await unpublished;
+      assert.equal(failOnce, false);
+      assert.equal(await cache.getPackageEtag(targetName, true), null);
+      await remove().expect(404);
+      const changes = await Change.find({ targetName, type: PACKAGE_UNPUBLISHED });
+      const hooks = await Task.find({ targetName, type: TaskType.CreateHook });
+      assert.equal(changes.length, 1);
+      assert.equal(hooks.length, 1);
+      assert.equal(hooks[0].data.hookEvent.changeId, changes[0].changeId);
     });
 
     it('should 404 when version not exists', async () => {
