@@ -996,7 +996,7 @@ export class PackageManagerService extends AbstractService {
     }
   }
 
-  public async unpublishPackage(pkg: Package) {
+  public async unpublishPackage(pkg: Package, { skipChangeEvent = false } = {}) {
     const versions = await this.packageRepository.listPackageVersionNames(pkg.packageId);
     const tags = await this.packageRepository.listPackageTags(pkg.packageId);
     // A previous attempt may have deleted the rows before replacing both manifests.
@@ -1030,11 +1030,16 @@ export class PackageManagerService extends AbstractService {
       }),
     );
     const info = { size: bytes.length, ...(await calculateIntegrity(bytes)) };
-    const change = Change.create({ type: PACKAGE_UNPUBLISHED, targetName: pkg.fullname, data: {} });
-    if (previous?.changeId) {
-      change.changeId = previous.changeId;
-    } else if (!completed) {
-      await this.distRepository.saveDist(pending, Buffer.from(JSON.stringify({ time, changeId: change.changeId })));
+    // forceSyncHistory temporarily removes the last version while replacing it. Never
+    // publish that intermediate state to /_changes or schedule a notification for it.
+    let change: Change | undefined;
+    if (!completed && !skipChangeEvent) {
+      change = Change.create({ type: PACKAGE_UNPUBLISHED, targetName: pkg.fullname, data: {} });
+      if (previous?.changeId) {
+        change.changeId = previous.changeId;
+      } else {
+        await this.distRepository.saveDist(pending, Buffer.from(JSON.stringify({ time, changeId: change.changeId })));
+      }
     }
     const descriptionChanged = !!pkg.description;
     pkg.description = '';
@@ -1064,8 +1069,8 @@ export class PackageManagerService extends AbstractService {
     }
     if (completed) {
       this.logger.info(`[packageManagerService.unpublishPackage:skip] ${pkg.packageId} already unpublished`);
-      return 0;
     }
+    if (!change) return versions.length;
     const hookTask = this.config.cnpmcore.hookEnable
       ? Task.createCreateHookTask(HookEvent.createUnpublishEvent(pkg.fullname, change.changeId))
       : undefined;
@@ -1096,7 +1101,7 @@ export class PackageManagerService extends AbstractService {
     const currentVersions = await this.packageRepository.listPackageVersionNames(pkg.packageId);
     // only one version, unpublish the package
     if (currentVersions.length === 1 && currentVersions[0] === pkgVersion.version) {
-      await this.unpublishPackage(pkg);
+      await this.unpublishPackage(pkg, { skipChangeEvent });
       return;
     }
     // remove version & update tags

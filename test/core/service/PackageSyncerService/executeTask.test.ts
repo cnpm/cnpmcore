@@ -13,6 +13,7 @@ import { PackageTag } from '../../../../app/core/entity/PackageTag.ts';
 import { PackageVersionManifest } from '../../../../app/core/entity/PackageVersionManifest.ts';
 import type { Registry } from '../../../../app/core/entity/Registry.ts';
 import { type CreateHookTask, Task as TaskEntity } from '../../../../app/core/entity/Task.ts';
+import { PACKAGE_UNPUBLISHED, PACKAGE_VERSION_ADDED } from '../../../../app/core/event/index.ts';
 import { CacheService } from '../../../../app/core/service/CacheService.ts';
 import { PackageManagerService } from '../../../../app/core/service/PackageManagerService.ts';
 import { PackageSyncerService } from '../../../../app/core/service/PackageSyncerService.ts';
@@ -54,6 +55,52 @@ describe('test/core/service/PackageSyncerService/executeTask.test.ts', () => {
 
   describe('executeTask()', () => {
     for (const usePackument of [false, true]) {
+      it(`should not announce a forceSyncHistory replacement as unpublished (packument: ${usePackument})`, async () => {
+        mock(app.config.cnpmcore.experimental, 'syncPackageWithPackument', usePackument);
+        const data = await TestUtil.readFixturesJSONFile('registry.npmjs.org/foobar.json');
+        delete data.versions['1.0.0'];
+        const tarball = data.versions['1.1.0'].dist.tarball;
+        app.mockHttpclient('https://registry.npmjs.org/foobar', 'GET', { data });
+        app.mockHttpclient(tarball, 'GET', {
+          data: await TestUtil.readFixturesFile('registry.npmjs.org/foobar/-/foobar-1.1.0.tgz'),
+        });
+
+        const waiter = await app.getEventWaiter();
+        async function sync(forceSyncHistory: boolean) {
+          await packageSyncerService.createTask('foobar', { skipDependencies: true, forceSyncHistory });
+          const task = await packageSyncerService.findExecuteTask();
+          assert.ok(task);
+          const added = waiter.await(PACKAGE_VERSION_ADDED);
+          await packageSyncerService.executeTask(task);
+          const manifests = await packageManagerService.listPackageFullManifests('', 'foobar');
+          assert.equal(manifests.data?.['dist-tags'].latest, '1.1.0');
+          assert.deepEqual(Object.keys(manifests.data?.versions ?? {}), ['1.1.0']);
+          await added;
+        }
+
+        async function versionChanges() {
+          const { body } = await app.httpRequest().get('/_changes').expect(200);
+          const changes: { id: string; type: string }[] = body.results;
+          return changes
+            .filter(({ id }) => id === 'foobar')
+            .map(({ type }) => type)
+            .filter((type) => type === PACKAGE_VERSION_ADDED || type === PACKAGE_UNPUBLISHED);
+        }
+
+        await sync(false);
+        // Keep the replacement download on hold until a downstream client has read the feed.
+        let duringDownload: string[] = [];
+        const client = packageSyncerService['httpClient'];
+        const request = client.request.bind(client);
+        mock(client, 'request', async (...args: Parameters<typeof request>) => {
+          if (args[0] === tarball) duringDownload = await versionChanges();
+          return request(...args);
+        });
+        await sync(true);
+        assert.deepEqual(duringDownload, [PACKAGE_VERSION_ADDED]);
+        assert.deepEqual(await versionChanges(), [PACKAGE_VERSION_ADDED, PACKAGE_VERSION_ADDED]);
+      });
+
       it(`should skip malformed upstream versions (packument: ${usePackument})`, async () => {
         mock(app.config.cnpmcore.experimental, 'syncPackageWithPackument', usePackument);
         const data = JSON.parse((await TestUtil.readFixturesFile('registry.npmjs.org/foobar.json')).toString());
