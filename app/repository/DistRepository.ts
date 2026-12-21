@@ -83,11 +83,11 @@ export class DistRepository {
     return Buffer.from(bytes).toString('utf8');
   }
 
-  async readDistBytes(dist: Dist): Promise<Uint8Array | undefined> {
+  async readDistBytes(dist: Pick<Dist, 'path'>): Promise<Uint8Array | undefined> {
     return await this.nfsAdapter.getBytes(dist.path);
   }
 
-  async readDistBytesToBuffer(dist: Dist): Promise<Buffer | undefined> {
+  async readDistBytesToBuffer(dist: Pick<Dist, 'path'>): Promise<Buffer | undefined> {
     const bytes = await this.readDistBytes(dist);
     if (!bytes) return undefined;
     // if bytes is Uint8Array, should use zero copy to create a new Buffer
@@ -105,7 +105,7 @@ export class DistRepository {
     return await this.nfsAdapter.getStream(dist.path);
   }
 
-  async saveDist(dist: Dist, buf: Uint8Array | string) {
+  async saveDist(dist: Pick<Dist, 'path'>, buf: Uint8Array | string) {
     if (typeof buf === 'string') {
       return await this.nfsAdapter.uploadFile(dist.path, buf);
     }

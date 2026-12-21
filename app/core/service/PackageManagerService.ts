@@ -55,6 +55,7 @@ import {
   PACKAGE_VERSION_REMOVED,
 } from '../event/index.ts';
 import type { BugVersionService } from './BugVersionService.ts';
+import type { CacheService } from './CacheService.ts';
 import type { PackageVersionService } from './PackageVersionService.ts';
 import type { RegistryManagerService } from './RegistryManagerService.ts';
 
@@ -121,6 +122,8 @@ export class PackageManagerService extends AbstractService {
   private readonly packageVersionFileRepository: PackageVersionFileRepository;
   @Inject()
   private readonly bugVersionService: BugVersionService;
+  @Inject()
+  private readonly cacheService: CacheService;
   @Inject()
   private readonly distRepository: DistRepository;
   @Inject()
@@ -971,13 +974,18 @@ export class PackageManagerService extends AbstractService {
     );
   }
 
-  private async _readManifestForUnpublish(dist?: Dist) {
+  private async _readManifestForUnpublish(dist?: Pick<Dist, 'path'>, knownVersions?: Set<string>) {
     if (!dist?.path) return;
     try {
-      return await this.distRepository.readDistBytesToJSON<PackageManifestType>(dist);
+      const bytes = await this.distRepository.readDistBytesToBuffer(dist);
+      if (!bytes?.length) return;
+      const manifest = JSON.parse(bytes.toString()) as PackageManifestType;
+      for (const version of Object.keys(manifest?.versions ?? {})) knownVersions?.add(version);
+      if (manifest?.time?.unpublished) return { time: manifest.time, bytes };
     } catch (err) {
       // A missing or invalid manifest must not prevent removal of the remaining files.
-      if (err.status !== 404 && err.code !== 'ENOENT' && !(err instanceof SyntaxError)) throw err;
+      if (err.status === 404 || err.code === 'ENOENT') return;
+      if (!(err instanceof SyntaxError)) throw err;
       this.logger.warn('[packageManagerService.unpublishPackage] Cannot read %s: %s', dist.path, err.message);
     }
   }
@@ -986,55 +994,60 @@ export class PackageManagerService extends AbstractService {
     const versions = await this.packageRepository.listPackageVersionNames(pkg.packageId);
     const tags = await this.packageRepository.listPackageTags(pkg.packageId);
     // A previous attempt may have deleted the rows before replacing both manifests.
-    // Recover only canonical storage paths for versions known to this package.
     const knownVersions = new Set(versions);
     for (const tag of tags) knownVersions.add(tag.version);
-    let alreadyUnpublished = true;
-    for (const dist of [pkg.manifestsDist, pkg.abbreviatedsDist]) {
-      const manifest = await this._readManifestForUnpublish(dist);
-      if (
-        !manifest?.time?.unpublished ||
-        manifest.versions ||
-        manifest.readme ||
-        manifest.description ||
-        Object.keys(manifest['dist-tags'] ?? {}).length > 0
-      ) {
-        alreadyUnpublished = false;
-      }
-      for (const version of Object.keys(manifest?.versions ?? {})) knownVersions.add(version);
-    }
+    const full = await this._readManifestForUnpublish(pkg.manifestsDist, knownVersions);
+    const abbreviated = await this._readManifestForUnpublish(pkg.abbreviatedsDist, knownVersions);
     for (const version of knownVersions) {
       const pkgVersion = await this.packageRepository.findPackageVersion(pkg.packageId, version);
       await this._removePackageVersionAndDist(pkg, version, pkgVersion);
     }
     await this.packageRepository.removeUnpublishedPackageMetadata(pkg.packageId);
-    if (alreadyUnpublished && knownVersions.size === 0 && !pkg.description) {
-      this.logger.info(`[packageManagerService.unpublishPackage:skip] ${pkg.packageId} already unpublished`);
-      return 0;
-    }
-    // set unpublished dist to package's manifestDist and abbreviatedDist
-    const unpublishedInfo = {
-      _id: pkg.fullname,
-      name: pkg.fullname,
-      time: {
-        created: pkg.createdAt,
-        modified: pkg.updatedAt,
-        unpublished: new Date(),
-      },
-      // keep this property exists for forward compatibility
-      // https://github.com/cnpm/cnpmjs.org/blob/ad622d55e384743b48e79bb6aec574a7f354ee9f/controllers/sync_module_worker.js#L828
-      'dist-tags': {},
-    };
-    const bytes = Buffer.from(JSON.stringify(unpublishedInfo));
+
+    // Old releases left stale tags and checksums after notifying subscribers. Only a pending
+    // write distinguishes an interrupted unpublish from a completed one with stale metadata.
+    const pending = { path: `/pending-unpublishes/${pkg.packageId}.json` };
+    const previous = versions.length === 0 ? await this._readManifestForUnpublish(pending) : undefined;
+    const completed = versions.length === 0 && full && abbreviated && !previous;
+    const time = previous?.time ?? (completed ? full.time : undefined);
+    const bytes = Buffer.from(
+      JSON.stringify({
+        _id: pkg.fullname,
+        name: pkg.fullname,
+        time: {
+          created: time?.created ?? pkg.createdAt,
+          modified: time?.modified ?? pkg.updatedAt,
+          unpublished: time?.unpublished ?? new Date(),
+        },
+        'dist-tags': {},
+      }),
+    );
     const info = { size: bytes.length, ...(await calculateIntegrity(bytes)) };
+    if (!completed && !previous) {
+      // Persist the original timestamp outside the public manifests until both database writes succeed.
+      await this.distRepository.saveDist(pending, bytes);
+    }
+    const descriptionChanged = !!pkg.description;
     pkg.description = '';
     if (!pkg.manifestsDist?.path) pkg.manifestsDist = pkg.createFullManifests(info);
     if (!pkg.abbreviatedsDist?.path) pkg.abbreviatedsDist = pkg.createAbbreviatedManifests(info);
-    for (const dist of [pkg.manifestsDist, pkg.abbreviatedsDist]) {
+    for (const [dist, manifest] of [
+      [pkg.manifestsDist, full],
+      [pkg.abbreviatedsDist, abbreviated],
+    ] as const) {
+      const isFull = dist === pkg.manifestsDist;
+      if (!manifest?.bytes.equals(bytes)) await this.distRepository.saveDist(dist, bytes);
+      const matches = dist.size === info.size && dist.shasum === info.shasum && dist.integrity === info.integrity;
+      if (completed && matches && !(isFull && descriptionChanged)) continue;
       Object.assign(dist, info);
-      await this.distRepository.saveDist(dist, bytes);
-      await this.packageRepository.savePackageDist(pkg, dist === pkg.manifestsDist);
+      await this.packageRepository.savePackageDist(pkg, isFull);
     }
+    await this.cacheService.removeCache(pkg.fullname);
+    if (completed) {
+      this.logger.info(`[packageManagerService.unpublishPackage:skip] ${pkg.packageId} already unpublished`);
+      return 0;
+    }
+    await this.distRepository.destroyDist(pending);
     this.eventBus.emit(PACKAGE_UNPUBLISHED, pkg.fullname);
     this.logger.info(
       '[packageManagerService.unpublishPackage:success] packageId: %s, fullname: %s',

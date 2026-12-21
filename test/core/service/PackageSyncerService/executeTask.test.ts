@@ -3405,6 +3405,41 @@ describe('test/core/service/PackageSyncerService/executeTask.test.ts', () => {
       });
 
       for (const usePackument of [false, true]) {
+        it(`should restore the package description after unpublish and forceSyncHistory (packument: ${usePackument})`, async () => {
+          mock(app.config.cnpmcore.experimental, 'syncPackageWithPackument', usePackument);
+          async function sync(forceSyncHistory = false) {
+            await packageSyncerService.createTask('foobar', { skipDependencies: true, forceSyncHistory });
+            const task = await packageSyncerService.findExecuteTask();
+            assert.ok(task);
+            await packageSyncerService.executeTask(task);
+          }
+
+          app.mockHttpclient('https://registry.npmjs.org/foobar', 'GET', { status: 451, data: '', persist: false });
+          await sync();
+          assert.equal((await PackageModel.findOne({ scope: '', name: 'foobar' }))?.description, '');
+
+          // Keep one version so forceSyncHistory removes the last version before publishing it again.
+          const data = JSON.parse((await TestUtil.readFixturesFile('registry.npmjs.org/foobar.json')).toString());
+          delete data.versions['1.0.0'];
+          for (const forceSyncHistory of [false, true]) {
+            app.mockHttpclient('https://registry.npmjs.org/foobar', 'GET', {
+              data: JSON.stringify(data),
+              persist: false,
+            });
+            app.mockHttpclient(data.versions['1.1.0'].dist.tarball, 'GET', {
+              data: await TestUtil.readFixturesFile('registry.npmjs.org/foobar/-/foobar-1.1.0.tgz'),
+              persist: false,
+            });
+            await sync(forceSyncHistory);
+            app.mockAgent().assertNoPendingInterceptors();
+            const pkg = await PackageModel.findOne({ scope: '', name: 'foobar' });
+            assert.equal(pkg?.description, 'A test module');
+            const manifests = await packageManagerService.listPackageFullManifests('', 'foobar');
+            assert.equal(manifests.data?.['dist-tags'].latest, '1.1.0');
+            assert.equal(manifests.data?.description, pkg.description);
+          }
+        });
+
         it(`should clean up unpublished versions on repeated sync (packument: ${usePackument})`, async () => {
           mock(app.config.cnpmcore.experimental, 'syncPackageWithPackument', usePackument);
           mock(app.config.cnpmcore, 'syncMode', SyncMode.all);

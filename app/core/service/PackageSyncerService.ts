@@ -399,7 +399,6 @@ export class PackageSyncerService extends AbstractService {
     } else if (syncDeleteMode === SyncDeleteMode.delete) {
       // delete package
       const removed = await this.packageManagerService.unpublishPackage(pkg);
-      await this.cacheService.removeCache(fullname);
       logs.push(
         `[${isoNow()}] 🟢 Delete the package since config.syncDeleteMode = delete, removed ${removed} versions`,
       );
@@ -1099,8 +1098,8 @@ data sample: ${remoteData.subarray(0, 200).toString()}`;
         }
       }
     }
-    // try to read package entity again after first sync
-    if (!pkg) {
+    // publish() saves a separate package entity. Reload it before the manifest refresh saves it again.
+    if (!pkg || updateVersions.length > 0) {
       pkg = await this.packageRepository.findPackage(scope, name);
     }
     if (!pkg || !pkg.id) {
@@ -1638,8 +1637,8 @@ ${diff.addedVersions.length} added, ${diff.removedVersions.length} removed, calc
     }
     // #endregion
 
-    // try to read package entity again after new versions sync
-    if (!pkg) {
+    // publish() saves a separate package entity. Reload it before the manifest refresh saves it again.
+    if (!pkg || updateVersions.length > 0) {
       pkg = await this.packageRepository.findPackage(scope, name);
     }
     if (!pkg?.id) {
