@@ -398,8 +398,11 @@ export class PackageSyncerService extends AbstractService {
       logs.push(`[${isoNow()}] 🟢 Block the package since config.syncDeleteMode = block`);
     } else if (syncDeleteMode === SyncDeleteMode.delete) {
       // delete package
-      await this.packageManagerService.unpublishPackage(pkg);
-      logs.push(`[${isoNow()}] 🟢 Delete the package since config.syncDeleteMode = delete`);
+      const removed = await this.packageManagerService.unpublishPackage(pkg);
+      await this.cacheService.removeCache(fullname);
+      logs.push(
+        `[${isoNow()}] 🟢 Delete the package since config.syncDeleteMode = delete, removed ${removed} versions`,
+      );
     }
 
     // update log

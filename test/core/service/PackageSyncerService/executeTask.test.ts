@@ -5,11 +5,15 @@ import { app, mock } from '@eggjs/mock/bootstrap';
 
 import { NFSAdapter } from '../../../../app/common/adapter/NFSAdapter.ts';
 import { NPMRegistry } from '../../../../app/common/adapter/NPMRegistry.ts';
+import { SyncMode } from '../../../../app/common/constants.ts';
 import { RegistryType } from '../../../../app/common/enum/Registry.ts';
 import { TaskState, TaskType } from '../../../../app/common/enum/Task.ts';
 import { getScopeAndName } from '../../../../app/common/PackageUtil.ts';
+import { PackageTag } from '../../../../app/core/entity/PackageTag.ts';
+import { PackageVersionManifest } from '../../../../app/core/entity/PackageVersionManifest.ts';
 import type { Registry } from '../../../../app/core/entity/Registry.ts';
 import { type CreateHookTask, Task as TaskEntity } from '../../../../app/core/entity/Task.ts';
+import { CacheService } from '../../../../app/core/service/CacheService.ts';
 import { PackageManagerService } from '../../../../app/core/service/PackageManagerService.ts';
 import { PackageSyncerService } from '../../../../app/core/service/PackageSyncerService.ts';
 import { PackageVersionFileService } from '../../../../app/core/service/PackageVersionFileService.ts';
@@ -3295,7 +3299,16 @@ describe('test/core/service/PackageSyncerService/executeTask.test.ts', () => {
       });
     });
 
-    describe('syncDeleteMode = ignore', async () => {
+    describe('syncDeleteMode', async () => {
+      async function assertRemoved(path: string) {
+        const nfs = await app.getEggObject(NFSAdapter);
+        const bytes = await nfs.getBytes(path).catch((err) => {
+          // OSS reports missing objects as HTTP 404.
+          assert.equal(err.status, 404);
+        });
+        assert.equal(bytes, undefined, path);
+      }
+
       // already synced pkg
       beforeEach(async () => {
         app.mockHttpclient('https://registry.npmjs.org/foobar', 'GET', {
@@ -3389,6 +3402,118 @@ describe('test/core/service/PackageSyncerService/executeTask.test.ts', () => {
         await packageManagerService.unblockPackage(pkg);
 
         await app.httpRequest().get(`/${pkg.name}`).expect(200);
+      });
+
+      for (const usePackument of [false, true]) {
+        it(`should clean up unpublished versions on repeated sync (packument: ${usePackument})`, async () => {
+          mock(app.config.cnpmcore.experimental, 'syncPackageWithPackument', usePackument);
+          mock(app.config.cnpmcore, 'syncMode', SyncMode.all);
+          const nfs = await app.getEggObject(NFSAdapter);
+          mock(nfs, 'getDownloadUrl', async (key: string) =>
+            key.endsWith('.tgz') ? `https://cdn.mock.com${key}` : undefined,
+          );
+          const pkg = await packageRepository.findPackage('', 'foobar');
+          assert.ok(pkg);
+          const versions = await packageRepository.listPackageVersions(pkg.packageId);
+          assert.equal(versions.length, 2);
+          const { packageId, packageVersionId } = versions[0];
+          await packageRepository.savePackageVersionManifest(
+            PackageVersionManifest.create({ packageId, packageVersionId, manifest: { readme: 'old content' } }),
+          );
+          await app.httpRequest().get('/foobar/1.1.0').expect(200);
+          await app.httpRequest().get('/foobar/-/foobar-1.1.0.tgz').expect(302);
+
+          // A cnpmcore upstream sends a timestamp and no versions after unpublish.
+          app.mockHttpclient('https://registry.npmjs.org/foobar', 'GET', {
+            data: JSON.stringify({
+              name: 'foobar',
+              time: { unpublished: '2026-01-01T00:00:00.000Z' },
+              'dist-tags': {},
+            }),
+          });
+          const cache = await app.getEggObject(CacheService);
+          for (const count of [2, 0]) {
+            await cache.savePackageEtagAndManifests('foobar', true, 'old', Buffer.from('{"readme":"old"}'));
+            await packageSyncerService.createTask('foobar', { skipDependencies: true });
+            const task = await packageSyncerService.findExecuteTask();
+            assert.ok(task);
+            await packageSyncerService.executeTask(task);
+            const stream = await packageSyncerService.findTaskLog(task);
+            assert.ok(stream);
+            assert.ok((await TestUtil.readStreamToLog(stream)).includes(`removed ${count} versions`));
+            assert.equal(await cache.getPackageManifests('foobar', true), null);
+            await app.httpRequest().get('/foobar/1.1.0').expect(404);
+            await app.httpRequest().get('/foobar/-/foobar-1.1.0.tgz').expect(404);
+            await app.httpRequest().get('/foobar/download/foobar-1.0.0.tgz').expect(404);
+            await app.httpRequest().get('/-/package/foobar/dist-tags').expect(200).expect({});
+          }
+          assert.equal(await packageRepository.findPackageVersionManifest(packageVersionId), null);
+          assert.equal((await packageRepository.findPackage('', 'foobar'))?.description, '');
+          for (const v of versions) {
+            for (const dist of [v.tarDist, v.manifestDist, v.abbreviatedDist, v.readmeDist]) {
+              await assertRemoved(dist.path);
+            }
+          }
+        });
+      }
+
+      it('should finish an interrupted unpublish after version rows are gone', async () => {
+        const pkg = await packageRepository.findPackage('', 'foobar');
+        assert.ok(pkg);
+        const versions = await packageRepository.listPackageVersions(pkg.packageId);
+        await packageRepository.removePackageVersions(pkg.packageId);
+        await packageManagerService.unpublishPackage(pkg);
+        const full = await packageManagerService.listPackageFullManifests('', 'foobar');
+        const abbreviated = await packageManagerService.listPackageAbbreviatedManifests('', 'foobar');
+        assert.ok(full.data?.time.unpublished);
+        assert.equal(full.data.versions, undefined);
+        assert.ok(abbreviated.data?.time?.unpublished);
+        assert.equal(abbreviated.data.versions, undefined);
+        for (const v of versions) {
+          await assertRemoved(v.tarDist.path);
+          await assertRemoved(v.manifestDist.path);
+        }
+      });
+
+      it('should clean up a version referenced only by an old dist-tag', async () => {
+        const pkg = await packageRepository.findPackage('', 'foobar');
+        assert.ok(pkg);
+        const version = await packageRepository.findPackageVersion(pkg.packageId, '1.1.0');
+        assert.ok(version);
+        await packageManagerService.unpublishPackage(pkg);
+
+        // Older unpublishes left the tag in the database even though both manifests had empty tags.
+        await packageRepository.savePackageTag(
+          PackageTag.create({ packageId: pkg.packageId, tag: 'latest', version: version.version }),
+        );
+        const nfs = await app.getEggObject(NFSAdapter);
+        await nfs.uploadBytes(version.tarDist.path, Buffer.from('leftover'));
+        await app.httpRequest().get('/-/package/foobar/dist-tags').expect(200).expect({ latest: '1.1.0' });
+
+        await packageManagerService.unpublishPackage(pkg);
+        await app.httpRequest().get('/-/package/foobar/dist-tags').expect(200).expect({});
+        await assertRemoved(version.tarDist.path);
+      });
+
+      it('should unpublish when a package manifest object or database record is missing', async () => {
+        const pkg = await packageRepository.findPackage('', 'foobar');
+        assert.ok(pkg?.manifestsDist);
+        const nfs = await app.getEggObject(NFSAdapter);
+        await nfs.remove(pkg.manifestsDist.path);
+        await packageRepository.removePackageDist(pkg, false);
+        const incomplete = await packageRepository.findPackage('', 'foobar');
+        assert.ok(incomplete);
+        await packageManagerService.unpublishPackage(incomplete);
+        assert.equal((await packageRepository.listPackageVersionNames(pkg.packageId)).length, 0);
+        for (const enableJSONBuilder of [false, true]) {
+          mock(app.config.cnpmcore.experimental, 'enableJSONBuilder', enableJSONBuilder);
+          await packageManagerService.savePackageReadme(incomplete, TestUtil.getFixtures('exampleFullPackage.json'));
+          const full = await packageManagerService.listPackageFullManifests('', 'foobar');
+          assert.ok(full.data?.time.unpublished);
+          assert.equal(full.data.readme, undefined);
+        }
+        const abbreviated = await packageManagerService.listPackageAbbreviatedManifests('', 'foobar');
+        assert.ok(abbreviated.data?.time?.unpublished);
       });
 
       it('unpublish package idempotent', async () => {

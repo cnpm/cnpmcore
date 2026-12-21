@@ -227,14 +227,14 @@ describe('test/port/controller/package/DownloadPackageVersionTarController.test.
         });
     });
 
-    it('should not redirect public package to source registry when syncMode=all', async () => {
-      if (nfsClientHasUrl) {
-        mock(nfsClientAdapter, 'url', async () => {
-          return undefined;
-        });
-      }
-
-      mock(app.config.cnpmcore, 'syncMode', 'all');
+    it('should redirect only published versions to the CDN when syncMode=all', async () => {
+      mock(app.config.cnpmcore, 'syncMode', SyncMode.all);
+      mock(nfsClientAdapter, 'url', (key: string) => `https://cdn.mock.com${key}`);
+      await app
+        .httpRequest()
+        .get(`/${name}/-/${name}-1.0.0.tgz`)
+        .expect(302)
+        .expect('location', `https://cdn.mock.com/packages/${name}/1.0.0/${name}-1.0.0.tgz`);
       const res = await app.httpRequest().get('/foo/-/foo-1.0.404404.tgz');
       assert.ok(res.status === 404);
       assert.ok(res.body.error === '[NOT_FOUND] foo not found');

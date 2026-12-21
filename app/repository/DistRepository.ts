@@ -112,8 +112,13 @@ export class DistRepository {
     return await this.nfsAdapter.uploadBytes(dist.path, buf);
   }
 
-  async destroyDist(dist: Dist) {
-    return await this.nfsAdapter.remove(dist.path);
+  async destroyDist(dist: Pick<Dist, 'path'>) {
+    try {
+      await this.nfsAdapter.remove(dist.path);
+    } catch (err) {
+      // An interrupted unpublish may have already deleted this object.
+      if (err.status !== 404 && err.code !== 'ENOENT') throw err;
+    }
   }
 
   async downloadDist(dist: Dist) {

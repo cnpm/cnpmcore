@@ -45,16 +45,16 @@ export class DownloadPackageVersionTarController extends AbstractController {
   async download(@HTTPContext() ctx: Context, @HTTPParam() fullname: string, @HTTPParam() filenameWithVersion: string) {
     const [scope, name] = getScopeAndName(fullname);
     await this.userRoleManager.checkReadAccess(ctx, scope, name);
-    // tgz file storeKey: `/packages/${this.fullname}/${version}/${filename}`
     const version = this.getAndCheckVersionFromFilename(ctx, fullname, filenameWithVersion);
-    const storeKey = `/packages/${fullname}/${version}/${filenameWithVersion}.tgz`;
-    const downloadUrl = await this.nfsAdapter.getDownloadUrl(storeKey);
-
-    if (this.config.cnpmcore.syncMode === SyncMode.all && downloadUrl) {
-      // try nfs url first, avoid db query
-      this.packageManagerService.plusPackageVersionCounter(fullname, version);
-      ctx.redirect(downloadUrl);
-      return;
+    // Storage can generate a URL even after unpublish. Only redirect for a live version.
+    if (this.config.cnpmcore.syncMode === SyncMode.all && !this.config.cnpmcore.enableBlockPackageVersion) {
+      const tarPath = await this.packageRepository.findPackageVersionTarPath(scope, name, version);
+      const downloadUrl = tarPath && (await this.nfsAdapter.getDownloadUrl(tarPath));
+      if (downloadUrl) {
+        this.packageManagerService.plusPackageVersionCounter(fullname, version);
+        ctx.redirect(downloadUrl);
+        return;
+      }
     }
 
     // check package version in database
@@ -77,13 +77,6 @@ export class DownloadPackageVersionTarController extends AbstractController {
       throw error;
     }
 
-    // read by nfs url
-    if (downloadUrl) {
-      this.packageManagerService.plusPackageVersionCounter(fullname, version);
-      ctx.redirect(downloadUrl);
-      return;
-    }
-    // read from database
     ctx.logger.info(
       '[PackageController:downloadVersionTar] %s@%s, packageVersionId: %s',
       pkg.fullname,

@@ -31,6 +31,7 @@ import type {
 } from '../../repository/PackageRepository.ts';
 import type { PackageVersionBlockRepository } from '../../repository/PackageVersionBlockRepository.ts';
 import type { PackageVersionDownloadRepository } from '../../repository/PackageVersionDownloadRepository.ts';
+import type { PackageVersionFileRepository } from '../../repository/PackageVersionFileRepository.ts';
 import { isDuplicateKeyError } from '../../repository/util/ErrorUtil.ts';
 import type { Dist } from '../entity/Dist.ts';
 import { Package } from '../entity/Package.ts';
@@ -116,6 +117,8 @@ export class PackageManagerService extends AbstractService {
   private readonly packageVersionBlockRepository: PackageVersionBlockRepository;
   @Inject()
   private readonly packageVersionDownloadRepository: PackageVersionDownloadRepository;
+  @Inject()
+  private readonly packageVersionFileRepository: PackageVersionFileRepository;
   @Inject()
   private readonly bugVersionService: BugVersionService;
   @Inject()
@@ -912,17 +915,18 @@ export class PackageManagerService extends AbstractService {
   public async savePackageReadme(pkg: Package, readmeFile: string) {
     if (!pkg.manifestsDist) return;
 
+    // The latest-tag event can finish extracting the README after unpublish.
     const readme = await readFile(readmeFile, 'utf8');
 
     if (this.config.cnpmcore.experimental.enableJSONBuilder) {
       const fullManifestsBuilder = await this.distRepository.readDistBytesToJSONBuilder(pkg.manifestsDist);
-      if (!fullManifestsBuilder) return;
+      if (!fullManifestsBuilder || fullManifestsBuilder.hasIn(['time', 'unpublished'])) return;
 
       fullManifestsBuilder.setIn(['readme'], readme);
       await this._updatePackageManifestsToDistsWithBuilder(pkg, fullManifestsBuilder, undefined);
     } else {
       const fullManifests = await this.distRepository.readDistBytesToJSON<PackageManifestType>(pkg.manifestsDist);
-      if (!fullManifests) return;
+      if (!fullManifests || fullManifests.time?.unpublished) return;
 
       fullManifests.readme = readme;
       await this._updatePackageManifestsToDists(pkg, fullManifests, null);
@@ -935,15 +939,31 @@ export class PackageManagerService extends AbstractService {
     );
   }
 
-  private async _removePackageVersionAndDist(pkgVersion: PackageVersion) {
-    // remove nfs dists
-    await Promise.all([
-      this.distRepository.destroyDist(pkgVersion.abbreviatedDist),
-      this.distRepository.destroyDist(pkgVersion.manifestDist),
-      this.distRepository.destroyDist(pkgVersion.readmeDist),
-      this.distRepository.destroyDist(pkgVersion.tarDist),
-    ]);
+  private async _removePackageVersionAndDist(pkg: Package, version: string, pkgVersion: PackageVersion | null) {
+    // A storage object can outlive its version or dist row. Derive paths only for valid versions.
+    const paths = new Set(semver.valid(version) ? pkg.versionDistPaths(version) : []);
+    if (pkgVersion) {
+      for (const dist of [
+        pkgVersion.abbreviatedDist,
+        pkgVersion.manifestDist,
+        pkgVersion.readmeDist,
+        pkgVersion.tarDist,
+      ]) {
+        if (dist?.path) paths.add(dist.path);
+      }
+    }
+    await Promise.all(Array.from(paths, (path) => this.distRepository.destroyDist({ path })));
+    if (!pkgVersion) return;
+
+    // Keep the file records until every object has been removed so a failed unpublish can be retried.
+    const fileDistIds = await this.packageVersionFileRepository.listPackageVersionFileDistIds(
+      pkgVersion.packageVersionId,
+    );
+    for await (const dists of this.packageVersionFileRepository.listFileDists(fileDistIds)) {
+      await pMap(dists, (dist) => this.distRepository.destroyDist(dist), { concurrency: 8 });
+    }
     // remove from repository
+    await this.packageVersionFileRepository.removePackageVersionFiles(pkgVersion.packageVersionId, fileDistIds);
     await this.packageRepository.removePackageVersion(pkgVersion);
     this.logger.info(
       '[packageManagerService.removePackageVersionAndDist:success] packageVersionId: %s',
@@ -951,15 +971,46 @@ export class PackageManagerService extends AbstractService {
     );
   }
 
-  public async unpublishPackage(pkg: Package) {
-    const pkgVersions = await this.packageRepository.listPackageVersions(pkg.packageId);
-    // already unpublished
-    if (pkgVersions.length === 0) {
-      this.logger.info(`[packageManagerService.unpublishPackage:skip] ${pkg.packageId} already unpublished`);
-      return;
+  private async _readManifestForUnpublish(dist?: Dist) {
+    if (!dist?.path) return;
+    try {
+      return await this.distRepository.readDistBytesToJSON<PackageManifestType>(dist);
+    } catch (err) {
+      // A missing or invalid manifest must not prevent removal of the remaining files.
+      if (err.status !== 404 && err.code !== 'ENOENT' && !(err instanceof SyntaxError)) throw err;
+      this.logger.warn('[packageManagerService.unpublishPackage] Cannot read %s: %s', dist.path, err.message);
     }
-    for (const pkgVersion of pkgVersions) {
-      await this._removePackageVersionAndDist(pkgVersion);
+  }
+
+  public async unpublishPackage(pkg: Package) {
+    const versions = await this.packageRepository.listPackageVersionNames(pkg.packageId);
+    const tags = await this.packageRepository.listPackageTags(pkg.packageId);
+    // A previous attempt may have deleted the rows before replacing both manifests.
+    // Recover only canonical storage paths for versions known to this package.
+    const knownVersions = new Set(versions);
+    for (const tag of tags) knownVersions.add(tag.version);
+    let alreadyUnpublished = true;
+    for (const dist of [pkg.manifestsDist, pkg.abbreviatedsDist]) {
+      const manifest = await this._readManifestForUnpublish(dist);
+      if (
+        !manifest?.time?.unpublished ||
+        manifest.versions ||
+        manifest.readme ||
+        manifest.description ||
+        Object.keys(manifest['dist-tags'] ?? {}).length > 0
+      ) {
+        alreadyUnpublished = false;
+      }
+      for (const version of Object.keys(manifest?.versions ?? {})) knownVersions.add(version);
+    }
+    for (const version of knownVersions) {
+      const pkgVersion = await this.packageRepository.findPackageVersion(pkg.packageId, version);
+      await this._removePackageVersionAndDist(pkg, version, pkgVersion);
+    }
+    await this.packageRepository.removeUnpublishedPackageMetadata(pkg.packageId);
+    if (alreadyUnpublished && knownVersions.size === 0 && !pkg.description) {
+      this.logger.info(`[packageManagerService.unpublishPackage:skip] ${pkg.packageId} already unpublished`);
+      return 0;
     }
     // set unpublished dist to package's manifestDist and abbreviatedDist
     const unpublishedInfo = {
@@ -974,24 +1025,23 @@ export class PackageManagerService extends AbstractService {
       // https://github.com/cnpm/cnpmjs.org/blob/ad622d55e384743b48e79bb6aec574a7f354ee9f/controllers/sync_module_worker.js#L828
       'dist-tags': {},
     };
-    await this._mergeManifestDist(
-      // oxlint-disable-next-line typescript-eslint/no-non-null-assertion
-      pkg.manifestsDist!,
-      undefined,
-      unpublishedInfo,
-    );
-    await this._mergeManifestDist(
-      // oxlint-disable-next-line typescript-eslint/no-non-null-assertion
-      pkg.abbreviatedsDist!,
-      undefined,
-      unpublishedInfo,
-    );
+    const bytes = Buffer.from(JSON.stringify(unpublishedInfo));
+    const info = { size: bytes.length, ...(await calculateIntegrity(bytes)) };
+    pkg.description = '';
+    if (!pkg.manifestsDist?.path) pkg.manifestsDist = pkg.createFullManifests(info);
+    if (!pkg.abbreviatedsDist?.path) pkg.abbreviatedsDist = pkg.createAbbreviatedManifests(info);
+    for (const dist of [pkg.manifestsDist, pkg.abbreviatedsDist]) {
+      Object.assign(dist, info);
+      await this.distRepository.saveDist(dist, bytes);
+      await this.packageRepository.savePackageDist(pkg, dist === pkg.manifestsDist);
+    }
     this.eventBus.emit(PACKAGE_UNPUBLISHED, pkg.fullname);
     this.logger.info(
       '[packageManagerService.unpublishPackage:success] packageId: %s, fullname: %s',
       pkg.packageId,
       pkg.fullname,
     );
+    return versions.length;
   }
 
   public async removePackageVersion(
@@ -1007,7 +1057,7 @@ export class PackageManagerService extends AbstractService {
       return;
     }
     // remove version & update tags
-    await this._removePackageVersionAndDist(pkgVersion);
+    await this._removePackageVersionAndDist(pkg, pkgVersion.version, pkgVersion);
     const versions = await this.packageRepository.listPackageVersionNames(pkg.packageId);
     if (versions.length > 0) {
       let updateTag: string | undefined;
@@ -1407,13 +1457,10 @@ export class PackageManagerService extends AbstractService {
     abbreviatedManifestsBuilder.setIn(['dist-tags'], distTags);
   }
 
-  private async _mergeManifestDist(manifestDist: Dist, mergeData?: unknown, replaceData?: unknown) {
-    let manifest = await this.distRepository.readDistBytesToJSON<PackageManifestType>(manifestDist);
+  private async _mergeManifestDist(manifestDist: Dist, mergeData: unknown) {
+    const manifest = await this.distRepository.readDistBytesToJSON<PackageManifestType>(manifestDist);
     if (mergeData && manifest) {
       Object.assign(manifest, mergeData);
-    }
-    if (replaceData) {
-      manifest = replaceData as PackageManifestType;
     }
     const manifestBytes = Buffer.from(JSON.stringify(manifest));
     const manifestIntegrity = await calculateIntegrity(manifestBytes);
