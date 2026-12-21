@@ -83,7 +83,9 @@ export class DownloadPackageVersionTarController extends AbstractController {
       version,
       packageVersion.packageVersionId,
     );
-    const urlOrStream = await this.packageManagerService.downloadPackageVersionTar(packageVersion);
+    // Some storage clients resolve a missing path to the bucket root.
+    const urlOrStream =
+      packageVersion.tarDist?.path && (await this.packageManagerService.downloadPackageVersionTar(packageVersion));
     if (!urlOrStream) {
       throw new NotFoundError(`"${filenameWithVersion}.tgz" not found`);
     }
