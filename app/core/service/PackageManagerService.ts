@@ -3,7 +3,7 @@ import { readFile, stat } from 'node:fs/promises';
 
 import { JSONBuilder } from '@cnpmjs/packument';
 import { AccessLevel, Inject, SingletonProto, type EventBus } from 'egg';
-import { BadRequestError, ForbiddenError, NotFoundError } from 'egg/errors';
+import { BadRequestError, ConflictError, ForbiddenError, NotFoundError } from 'egg/errors';
 import npa from 'npm-package-arg';
 import pMap from 'p-map';
 import semver from 'semver';
@@ -66,6 +66,20 @@ import type { RegistryManagerService } from './RegistryManagerService.ts';
 const TOTAL = '@@TOTAL@@';
 const SCOPE_TOTAL_PREFIX = '@@SCOPE@@:';
 const DESCRIPTION_LIMIT = 1024 * 10;
+
+interface TarballDelete {
+  version: string;
+  rev: string;
+}
+
+interface UnpublishOptions {
+  skipChangeEvent?: boolean;
+  tarball?: TarballDelete;
+}
+
+function pendingUnpublish(pkg: Package) {
+  return { path: `/pending-unpublishes/${pkg.packageId}.json` };
+}
 
 interface ManifestResult<T> {
   etag: string;
@@ -985,9 +999,15 @@ export class PackageManagerService extends AbstractService {
     try {
       const bytes = await this.distRepository.readDistBytesToBuffer(dist);
       if (!bytes?.length) return;
-      const manifest = JSON.parse(bytes.toString()) as PackageManifestType & { changeId?: string };
+      const manifest = JSON.parse(bytes.toString()) as PackageManifestType & {
+        changeId?: string;
+        tarball?: TarballDelete;
+      };
       for (const version of Object.keys(manifest?.versions ?? {})) knownVersions?.add(version);
-      if (manifest?.time?.unpublished) return { time: manifest.time, bytes, changeId: manifest.changeId };
+      if (manifest?.time?.unpublished) {
+        const { time, changeId, tarball } = manifest;
+        return { time, bytes, changeId, tarball };
+      }
     } catch (err) {
       // A missing or invalid manifest must not prevent removal of the remaining files.
       if (err.status === 404 || err.code === 'ENOENT') return;
@@ -996,7 +1016,21 @@ export class PackageManagerService extends AbstractService {
     }
   }
 
-  public async unpublishPackage(pkg: Package, { skipChangeEvent = false } = {}) {
+  public async resumeTarballUnpublish(pkg: Package, { version, rev }: TarballDelete) {
+    const pending = await this._readManifestForUnpublish(pendingUnpublish(pkg));
+    if (!pending?.changeId || pending.tarball?.version !== version || pending.tarball.rev !== rev) return false;
+    const versions = await this.packageRepository.listPackageVersionNames(pkg.packageId);
+    if (versions.length) throw new ConflictError(`${pkg.fullname} has been republished`);
+
+    // The marker is written after version removal. Resume only the manifest writes and
+    // notification, never the removal of a version or its files.
+    const change = Change.create({ type: PACKAGE_UNPUBLISHED, targetName: pkg.fullname, data: {} });
+    change.changeId = pending.changeId;
+    await this._finishUnpublish(pkg, pending.time, change);
+    return true;
+  }
+
+  public async unpublishPackage(pkg: Package, { skipChangeEvent, tarball }: UnpublishOptions = {}) {
     const versions = await this.packageRepository.listPackageVersionNames(pkg.packageId);
     const tags = await this.packageRepository.listPackageTags(pkg.packageId);
     // A previous attempt may have deleted the rows before replacing both manifests.
@@ -1012,7 +1046,7 @@ export class PackageManagerService extends AbstractService {
 
     // Either surviving manifest can repair the other. A pending operation takes precedence
     // because the worker may have stopped between writing the manifests and recording the change.
-    const pending = { path: `/pending-unpublishes/${pkg.packageId}.json` };
+    const pending = pendingUnpublish(pkg);
     const previous = versions.length === 0 ? await this._readManifestForUnpublish(pending) : undefined;
     const completed = versions.length === 0 && !previous ? (full ?? abbreviated) : undefined;
     const originalTime = previous?.time ?? completed?.time;
@@ -1021,15 +1055,6 @@ export class PackageManagerService extends AbstractService {
       modified: originalTime?.modified ?? pkg.updatedAt,
       unpublished: originalTime?.unpublished ?? new Date(),
     };
-    const bytes = Buffer.from(
-      JSON.stringify({
-        _id: pkg.fullname,
-        name: pkg.fullname,
-        time,
-        'dist-tags': {},
-      }),
-    );
-    const info = { size: bytes.length, ...(await calculateIntegrity(bytes)) };
     // forceSyncHistory temporarily removes the last version while replacing it. Never
     // publish that intermediate state to /_changes or schedule a notification for it.
     let change: Change | undefined;
@@ -1038,9 +1063,26 @@ export class PackageManagerService extends AbstractService {
       if (previous?.changeId) {
         change.changeId = previous.changeId;
       } else {
-        await this.distRepository.saveDist(pending, Buffer.from(JSON.stringify({ time, changeId: change.changeId })));
+        const marker = { time, changeId: change.changeId, tarball };
+        await this.distRepository.saveDist(pending, Buffer.from(JSON.stringify(marker)));
       }
     }
+    await this._finishUnpublish(pkg, time, change, full?.bytes, abbreviated?.bytes);
+    if (completed) {
+      this.logger.info(`[packageManagerService.unpublishPackage:skip] ${pkg.packageId} already unpublished`);
+    }
+    return versions.length;
+  }
+
+  private async _finishUnpublish(
+    pkg: Package,
+    time: PackageManifestType['time'],
+    change?: Change,
+    full?: Buffer,
+    abbreviated?: Buffer,
+  ) {
+    const bytes = Buffer.from(JSON.stringify({ _id: pkg.fullname, name: pkg.fullname, time, 'dist-tags': {} }));
+    const info = { size: bytes.length, ...(await calculateIntegrity(bytes)) };
     const descriptionChanged = !!pkg.description;
     pkg.description = '';
     if (!pkg.manifestsDist?.path) pkg.manifestsDist = pkg.createFullManifests(info);
@@ -1050,9 +1092,9 @@ export class PackageManagerService extends AbstractService {
       [pkg.abbreviatedsDist, abbreviated],
     ] as const) {
       const isFull = dist === pkg.manifestsDist;
-      if (!manifest?.bytes.equals(bytes)) await this.distRepository.saveDist(dist, bytes);
+      if (!manifest?.equals(bytes)) await this.distRepository.saveDist(dist, bytes);
       const matches = dist.size === info.size && dist.shasum === info.shasum && dist.integrity === info.integrity;
-      if (completed && dist.id && matches && !(isFull && descriptionChanged)) continue;
+      if (!change && dist.id && matches && !(isFull && descriptionChanged)) continue;
       Object.assign(dist, info);
       await this.packageRepository.savePackageDist(pkg, isFull);
     }
@@ -1060,17 +1102,14 @@ export class PackageManagerService extends AbstractService {
       await this.cacheService.removeCache(pkg.fullname);
     } catch (err) {
       // A new unpublish also clears the cache in its event handler. A repair has no second attempt.
-      if (completed) throw err;
+      if (!change) throw err;
       this.logger.warn(
         '[packageManagerService.unpublishPackage] Cache cleanup failed for %s: %s',
         pkg.fullname,
         err.message,
       );
     }
-    if (completed) {
-      this.logger.info(`[packageManagerService.unpublishPackage:skip] ${pkg.packageId} already unpublished`);
-    }
-    if (!change) return versions.length;
+    if (!change) return;
     const hookTask = this.config.cnpmcore.hookEnable
       ? Task.createCreateHookTask(HookEvent.createUnpublishEvent(pkg.fullname, change.changeId))
       : undefined;
@@ -1079,6 +1118,7 @@ export class PackageManagerService extends AbstractService {
     }
     // Storage may finish the delete even if the response is lost. A surviving marker
     // will reuse the committed change ID on the next attempt.
+    const pending = pendingUnpublish(pkg);
     try {
       await this.distRepository.destroyDist(pending);
     } catch (err) {
@@ -1089,7 +1129,6 @@ export class PackageManagerService extends AbstractService {
       pkg.packageId,
       pkg.fullname,
     );
-    return versions.length;
   }
 
   public async removePackageVersion(
@@ -1097,11 +1136,13 @@ export class PackageManagerService extends AbstractService {
     pkgVersion: PackageVersion,
     skipRefreshPackageManifests = false,
     skipChangeEvent = false,
+    tarballRev?: string,
   ) {
     const currentVersions = await this.packageRepository.listPackageVersionNames(pkg.packageId);
     // only one version, unpublish the package
     if (currentVersions.length === 1 && currentVersions[0] === pkgVersion.version) {
-      await this.unpublishPackage(pkg, { skipChangeEvent });
+      const tarball = tarballRev ? { version: pkgVersion.version, rev: tarballRev } : undefined;
+      await this.unpublishPackage(pkg, { skipChangeEvent, tarball });
       return;
     }
     // remove version & update tags

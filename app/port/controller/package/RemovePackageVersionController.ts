@@ -1,6 +1,7 @@
 import { HTTPContext, Context, HTTPController, HTTPMethod, HTTPMethodEnum, HTTPParam, Inject } from 'egg';
-import { BadRequestError, ForbiddenError } from 'egg/errors';
+import { BadRequestError, ConflictError, ForbiddenError } from 'egg/errors';
 
+import type { CacheAdapter } from '../../../common/adapter/CacheAdapter.ts';
 import { FULLNAME_REG_STRING } from '../../../common/PackageUtil.ts';
 import type { Package } from '../../../core/entity/Package.ts';
 import type { PackageVersion } from '../../../core/entity/PackageVersion.ts';
@@ -9,6 +10,8 @@ import { AbstractController } from '../AbstractController.ts';
 
 @HTTPController()
 export class RemovePackageVersionController extends AbstractController {
+  @Inject()
+  private readonly cacheAdapter: CacheAdapter;
   @Inject()
   private packageManagerService: PackageManagerService;
 
@@ -29,6 +32,7 @@ export class RemovePackageVersionController extends AbstractController {
     @HTTPContext() ctx: Context,
     @HTTPParam() fullname: string,
     @HTTPParam() filenameWithVersion: string,
+    @HTTPParam() rev: string,
   ) {
     const npmCommand = ctx.get('npm-command');
     if (npmCommand !== 'unpublish') {
@@ -37,8 +41,13 @@ export class RemovePackageVersionController extends AbstractController {
     const ensureRes = await this.ensurePublishAccess(ctx, fullname, true);
     const pkg = ensureRes.pkg;
     const version = this.getAndCheckVersionFromFilename(ctx, fullname, filenameWithVersion);
-    const packageVersion = await this.getPackageVersionEntity(pkg, version);
-    await this.#removePackageVersion(pkg, packageVersion);
+    // Serialize with publication so a retry cannot race a new copy of the same version.
+    const locked = await this.cacheAdapter.usingLock(`${pkg.fullname}:publish`, 60, async () => {
+      if (await this.packageManagerService.resumeTarballUnpublish(pkg, { version, rev })) return;
+      const packageVersion = await this.getPackageVersionEntity(pkg, version);
+      await this.#removePackageVersion(pkg, packageVersion, rev);
+    });
+    if (!locked) throw new ConflictError('Unable to create the publication lock, please try again later.');
     return { ok: true };
   }
 
@@ -77,7 +86,7 @@ export class RemovePackageVersionController extends AbstractController {
     return { ok: true };
   }
 
-  async #removePackageVersion(pkg: Package, packageVersion: PackageVersion) {
+  async #removePackageVersion(pkg: Package, packageVersion: PackageVersion, tarballRev?: string) {
     // https://docs.npmjs.com/policies/unpublish
     // can unpublish anytime within the first 72 hours after publishing
     if (pkg.isPrivate && Date.now() - packageVersion.publishTime.getTime() >= 3_600_000 * 72) {
@@ -91,6 +100,6 @@ export class RemovePackageVersionController extends AbstractController {
       packageVersion.version,
       packageVersion.packageVersionId,
     );
-    await this.packageManagerService.removePackageVersion(pkg, packageVersion);
+    await this.packageManagerService.removePackageVersion(pkg, packageVersion, false, false, tarballRev);
   }
 }
