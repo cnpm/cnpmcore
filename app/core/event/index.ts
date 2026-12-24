@@ -1,3 +1,4 @@
+import type { CreateHookTask } from '../entity/Task.ts';
 import type { User } from '../entity/User.ts';
 
 export const PACKAGE_ADDED = 'PACKAGE_ADDED';
@@ -22,10 +23,14 @@ export interface PackageMetaChange {
   deprecateds?: PackageDeprecated[];
 }
 
+export interface RecordedUnpublish {
+  hookTask?: CreateHookTask;
+}
+
 declare module 'egg' {
   interface Events {
     [PACKAGE_ADDED]: (fullname: string) => Promise<void>;
-    [PACKAGE_UNPUBLISHED]: (fullname: string) => Promise<void>;
+    [PACKAGE_UNPUBLISHED]: (fullname: string, recorded?: RecordedUnpublish) => Promise<void>;
     [PACKAGE_BLOCKED]: (fullname: string) => Promise<void>;
     [PACKAGE_UNBLOCKED]: (fullname: string) => Promise<void>;
     [PACKAGE_VERSION_ADDED]: (fullname: string, version: string, tag?: string) => Promise<void>;

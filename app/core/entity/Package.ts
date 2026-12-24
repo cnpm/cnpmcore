@@ -80,6 +80,12 @@ export class Package extends Entity {
     return this.createDist(`${this.name}-${version}.tgz`, info, version);
   }
 
+  versionDistPaths(version: string) {
+    return [DIST_NAMES.ABBREVIATED, DIST_NAMES.MANIFEST, DIST_NAMES.README, `${this.name}-${version}.tgz`].map(
+      (filename) => this.distDir(filename, version),
+    );
+  }
+
   createFullManifests(info: FileInfo) {
     return this.createDist(DIST_NAMES.FULL_MANIFESTS, info);
   }

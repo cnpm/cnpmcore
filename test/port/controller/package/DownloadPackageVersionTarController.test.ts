@@ -2,9 +2,12 @@ import assert from 'node:assert/strict';
 import { setTimeout } from 'node:timers/promises';
 
 import { app, mock } from '@eggjs/mock/bootstrap';
+import { vi } from 'vite-plus/test';
 
 import { SyncMode } from '../../../../app/common/constants.ts';
+import { PackageManagerService } from '../../../../app/core/service/PackageManagerService.ts';
 import { NFSClientAdapter } from '../../../../app/infra/NFSClientAdapter.ts';
+import { Dist } from '../../../../app/repository/model/Dist.ts';
 import { type TestUser, TestUtil } from '../../../../test/TestUtil.ts';
 
 // Remote NFS clients (OSS, S3) expose url(), which makes the download
@@ -227,14 +230,14 @@ describe('test/port/controller/package/DownloadPackageVersionTarController.test.
         });
     });
 
-    it('should not redirect public package to source registry when syncMode=all', async () => {
-      if (nfsClientHasUrl) {
-        mock(nfsClientAdapter, 'url', async () => {
-          return undefined;
-        });
-      }
-
-      mock(app.config.cnpmcore, 'syncMode', 'all');
+    it('should redirect only published versions to the CDN when syncMode=all', async () => {
+      mock(app.config.cnpmcore, 'syncMode', SyncMode.all);
+      mock(nfsClientAdapter, 'url', (key: string) => `https://cdn.mock.com${key}`);
+      await app
+        .httpRequest()
+        .get(`/${name}/-/${name}-1.0.0.tgz`)
+        .expect(302)
+        .expect('location', `https://cdn.mock.com/packages/${name}/1.0.0/${name}-1.0.0.tgz`);
       const res = await app.httpRequest().get('/foo/-/foo-1.0.404404.tgz');
       assert.ok(res.status === 404);
       assert.ok(res.body.error === '[NOT_FOUND] foo not found');
@@ -246,6 +249,24 @@ describe('test/port/controller/package/DownloadPackageVersionTarController.test.
       await app.httpRequest().get(`/${scopedName}/-/${name}-1.0.404404.tgz`).expect(404).expect({
         error: '[NOT_FOUND] @cnpm/testmodule-download-version-tar@1.0.404404 not found',
       });
+    });
+
+    it('should return 404 without a redirect or download count when the tarball dist row is missing', async () => {
+      mock(app.config.cnpmcore, 'syncMode', SyncMode.all);
+      mock(app.config.cnpmcore, 'enableBlockPackageVersion', false);
+      // Older unpublishes could delete the dist row before deleting the version.
+      const filename = `${name}-1.0.0.tgz`;
+      assert.equal(await Dist.remove({ path: `/packages/${name}/1.0.0/${filename}` }), 1);
+      const url = vi.fn((key: string) => `https://storage.example.test/bucket${key || '/'}`);
+      const count = vi.fn();
+      mock(nfsClientAdapter, 'url', url);
+      mock(await app.getEggObject(PackageManagerService), 'plusPackageVersionCounter', count);
+
+      const res = await app.httpRequest().get(`/${name}/-/${filename}`).expect(404);
+      assert.equal(res.body.error, `[NOT_FOUND] "${filename}" not found`);
+      assert.equal(res.headers.location, undefined);
+      assert.equal(url.mock.calls.length, 0);
+      assert.equal(count.mock.calls.length, 0);
     });
 
     it('should redirect public package to source registry when syncMode=none', async () => {

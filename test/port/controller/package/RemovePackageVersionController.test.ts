@@ -2,6 +2,13 @@ import assert from 'node:assert/strict';
 
 import { app, mock } from '@eggjs/mock/bootstrap';
 
+import { CacheAdapter } from '../../../../app/common/adapter/CacheAdapter.ts';
+import { TaskType } from '../../../../app/common/enum/Task.ts';
+import { PACKAGE_UNPUBLISHED, PACKAGE_VERSION_ADDED } from '../../../../app/core/event/index.ts';
+import { CacheService } from '../../../../app/core/service/CacheService.ts';
+import { PackageSearchService } from '../../../../app/core/service/PackageSearchService.ts';
+import { Change } from '../../../../app/repository/model/Change.ts';
+import { Task } from '../../../../app/repository/model/Task.ts';
 import { PackageRepository } from '../../../../app/repository/PackageRepository.ts';
 import { TestUtil, type TestUser } from '../../../../test/TestUtil.ts';
 
@@ -197,6 +204,119 @@ describe('test/port/controller/package/RemovePackageVersionController.test.ts', 
 
       res = await app.httpRequest().get(`/${pkg.name}`).expect(200);
       assert.ok(res.body['dist-tags'].latest === '2.0.0');
+    });
+
+    async function publishPrivateVersion(name: string) {
+      const targetName = `@cnpm/${name}`;
+      const pkg = await TestUtil.getFullPackage({ name: targetName, version: '1.0.0' });
+      const waiter = await app.getEventWaiter();
+      const added = waiter.await(PACKAGE_VERSION_ADDED);
+      const { body } = await app
+        .httpRequest()
+        .put(`/${targetName}`)
+        .set('authorization', publisher.authorization)
+        .set('user-agent', publisher.ua)
+        .send(pkg)
+        .expect(201);
+      await added;
+      const url = `/${targetName}/-/${name}-1.0.0.tgz/-rev/${body.rev}`;
+      const remove = (path = url, user = publisher) =>
+        app
+          .httpRequest()
+          .delete(path)
+          .set('authorization', user.authorization)
+          .set('npm-command', 'unpublish')
+          .set('user-agent', user.ua);
+
+      mock(app.config.cnpmcore, 'hookEnable', true);
+      return { targetName, waiter, url, remove };
+    }
+
+    async function assertSingleNotification(targetName: string) {
+      const changes = await Change.find({ targetName, type: PACKAGE_UNPUBLISHED });
+      const hooks = await Task.find({ targetName, type: TaskType.CreateHook });
+      assert.equal(changes.length, 1);
+      assert.equal(hooks.length, 1);
+      assert.equal(hooks[0].data.hookEvent.changeId, changes[0].changeId);
+    }
+
+    it('should notify once when Redis fails to clear the ETag on the last private version', async () => {
+      const { targetName, waiter, remove } = await publishPrivateVersion('unpublish-cache');
+      const cache = await app.getEggObject(CacheService);
+      await cache.savePackageEtagAndManifests(targetName, true, 'old', Buffer.from('{}'));
+      const del = app.redis.del.bind(app.redis);
+      let failOnce = true;
+      mock(app.redis, 'del', async (key: string) => {
+        if (failOnce && key === `${targetName}|full:etag`) {
+          failOnce = false;
+          throw new Error('Redis DEL failed');
+        }
+        return await del(key);
+      });
+
+      const unpublished = waiter.await(PACKAGE_UNPUBLISHED);
+      await remove().expect(200);
+      await unpublished;
+      assert.equal(failOnce, false);
+      assert.equal(await cache.getPackageEtag(targetName, true), null);
+      await remove().expect(404);
+      await assertSingleNotification(targetName);
+    });
+
+    async function interruptLastVersionRemoval(name: string) {
+      const request = await publishPrivateVersion(name);
+      const create = Task.create.bind(Task);
+      let failOnce = true;
+      mock(Task, 'create', async (...args: unknown[]) => {
+        if (failOnce && (args[0] as Task).type === TaskType.CreateHook) {
+          failOnce = false;
+          throw new Error('webhook task write failed');
+        }
+        return Reflect.apply(create, Task, args);
+      });
+      await request.remove().expect(500);
+      assert.equal(failOnce, false);
+      await app.httpRequest().get(`/${request.targetName}/1.0.0`).expect(404);
+      return request;
+    }
+
+    it('should recover a failed webhook write only for the original authorized tarball DELETE', async () => {
+      const searchRemovals: string[] = [];
+      mock(app.config.cnpmcore, 'enableElasticsearch', true);
+      const search = await app.getEggObject(PackageSearchService);
+      mock(search, 'syncPackage', async () => {});
+      mock(search, 'removePackage', async (fullname: string) => {
+        searchRemovals.push(fullname);
+      });
+      const { targetName, waiter, url, remove } = await interruptLastVersionRemoval('unpublish-retry');
+      await remove(url, await TestUtil.createUser()).expect(403);
+      await remove(url.replace('1.0.0', '2.0.0')).expect(404);
+      await remove(`${url}-other`).expect(404);
+      const cache = await app.getEggObject(CacheAdapter);
+      const locked = await cache.usingLock(`${targetName}:publish`, 60, async () => {
+        await remove().expect(409);
+      });
+      assert.ok(locked);
+      assert.equal((await Change.find({ targetName, type: PACKAGE_UNPUBLISHED })).length, 0);
+      assert.equal((await Task.find({ targetName, type: TaskType.CreateHook })).length, 0);
+      assert.deepEqual(searchRemovals, []);
+
+      const unpublished = waiter.await(PACKAGE_UNPUBLISHED);
+      await remove().expect(200);
+      await unpublished;
+      await remove().expect(404);
+      await assertSingleNotification(targetName);
+      assert.deepEqual(searchRemovals, [targetName]);
+    });
+
+    it('should reject the original tarball DELETE after the same version is republished', async () => {
+      const name = 'unpublish-republish';
+      const { targetName, url, remove } = await interruptLastVersionRemoval(name);
+      const replacement = await publishPrivateVersion(name);
+      assert.notEqual(replacement.url, url);
+      await remove().expect(409);
+      await app.httpRequest().get(`/${targetName}/1.0.0`).expect(200);
+      assert.equal((await Change.find({ targetName, type: PACKAGE_UNPUBLISHED })).length, 0);
     });
 
     it('should 404 when version not exists', async () => {
