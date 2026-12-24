@@ -45,7 +45,7 @@ jobs:
         uses: taiki-e/checkout-action@7d1e50e93dc4fb3bba58f85018fadf77898aee8b # v1
 
       - name: Check workflow pinning, injection and credentials
-        uses: fitzyracing1/workflow-autofix@841368b11a5d448c0526a0705d722b455690529b # v0.3.0
+        uses: fitzyracing1/workflow-autofix@6e145e42c34c21b85789bb1dbd90701d99754cf8 # v0.4.0
         with:
           mode: check
           sponsor-note: true
