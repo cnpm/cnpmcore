@@ -5,6 +5,27 @@ import type { Redis } from 'ioredis';
 
 const ONE_DAY = 3600 * 24;
 
+// Set the lock key and its TTL in one command, so a crash cannot leave the key without a TTL.
+// Older versions set them with two commands (SETNX, EXPIRE); if a process died between them,
+// the key has no TTL, so give it one instead of letting it hold the lock forever.
+const LOCK_SCRIPT = `
+if redis.call('SET', KEYS[1], ARGV[1], 'NX', 'PX', ARGV[2]) then
+  return 1
+end
+if redis.call('PTTL', KEYS[1]) == -1 then
+  redis.call('PEXPIRE', KEYS[1], ARGV[2])
+end
+return 0
+`;
+
+// Delete the lock key only if it still holds the caller's token.
+const UNLOCK_SCRIPT = `
+if redis.call('GET', KEYS[1]) == ARGV[1] then
+  return redis.call('DEL', KEYS[1])
+end
+return 0
+`;
+
 @SingletonProto({
   accessLevel: AccessLevel.PUBLIC,
 })
@@ -34,32 +55,18 @@ export class CacheAdapter {
 
   async lock(key: string, seconds: number) {
     const lockName = this.getLockName(key);
-    const now = Date.now();
-    const existsTimestamp = await this.redis.get(lockName);
-    if (existsTimestamp) {
-      if (now < Number.parseInt(existsTimestamp)) {
-        return null;
-      }
-      // lock timeout, delete it
-      await this.redis.del(lockName);
-    }
+    const ttl = seconds * 1000;
     // token format: `<expiry>.<uuid>`
-    // - keep the numeric expiry prefix so the timeout check above can recover it via Number.parseInt()
-    // - append a random uuid so every acquisition gets a unique token, even when now and seconds are identical
-    const timestamp = `${now + seconds * 1000}.${randomUUID()}`;
-    const code = await this.redis.setnx(lockName, timestamp);
-    // setnx fail, lock fail
-    if (code === 0) return null;
-    // expire
-    await this.redis.expire(lockName, seconds);
-    return timestamp;
+    // - the uuid makes every token unique, so unlock() only deletes the lock it acquired
+    // - the expiry prefix keeps the token readable by older versions during a rolling deploy:
+    //   their lock() parses it to decide whether the lock has expired
+    const token = `${Date.now() + ttl}.${randomUUID()}`;
+    const acquired = await this.redis.eval(LOCK_SCRIPT, 1, lockName, token, ttl);
+    return acquired === 1 ? token : null;
   }
 
   async unlock(key: string, lockTimestamp: string) {
-    const lockName = this.getLockName(key);
-    const existsTimestamp = await this.redis.get(lockName);
-    if (!existsTimestamp || lockTimestamp !== existsTimestamp) return;
-    await this.redis.del(lockName);
+    await this.redis.eval(UNLOCK_SCRIPT, 1, this.getLockName(key), lockTimestamp);
   }
 
   async usingLock(key: string, seconds: number, func: () => Promise<void>) {
