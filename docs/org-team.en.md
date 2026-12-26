@@ -384,8 +384,9 @@ npm access grant read-only @mycompany:frontend @mycompany/secret-lib \
 
 ### CDN Cache Behavior
 
-- The manifest (`GET /@scope/name`) of a package with a team binding has the `Cache-Control: private, no-store` header and will not be cached by CDN
+- Manifests, versions, files and tarballs of packages with a team binding have the `Cache-Control: private, no-store` header and will not be cached by CDN
 - Packages without a team binding retain the original CDN caching strategy, whatever their scope
+- Binding a package to its first team does not remove what the CDN has already cached. Purge the CDN cache of the package, or wait until it expires
 
 ## API Endpoints
 
