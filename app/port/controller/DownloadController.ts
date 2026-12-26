@@ -1,5 +1,5 @@
 import { Context, HTTPContext, HTTPController, HTTPMethod, HTTPMethodEnum, HTTPParam, Inject } from 'egg';
-import { UnprocessableEntityError } from 'egg/errors';
+import { NotFoundError, UnprocessableEntityError } from 'egg/errors';
 
 import dayjs from '../../common/dayjs.ts';
 import { FULLNAME_REG_STRING, getScopeAndName } from '../../common/PackageUtil.ts';
@@ -121,6 +121,10 @@ export class DownloadController extends AbstractController {
     method: HTTPMethodEnum.GET,
   })
   async showTotalDownloads(@HTTPParam() scope: string, @HTTPParam() range: string) {
+    // Only the public aggregates are served here; per-package counts go through checkReadAccess above.
+    if (scope !== 'total' && !scope.startsWith('@')) {
+      throw new NotFoundError(`scope "${scope}" not found`);
+    }
     const [startDate, endDate] = this.checkAndGetRange(range);
     const entities = await this.packageVersionDownloadRepository.query(scope, startDate.toDate(), endDate.toDate());
     const days: Record<string, number> = {};

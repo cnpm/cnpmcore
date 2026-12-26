@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 
-import { app } from '@eggjs/mock/bootstrap';
+import { app, mock } from '@eggjs/mock/bootstrap';
 
 import dayjs from '../../../../app/common/dayjs.ts';
 import { TokenType } from '../../../../app/core/entity/Token.ts';
@@ -71,6 +71,14 @@ describe('test/port/controller/AccessController/listPackagesByUser.test.ts', () 
       // caller-dependent response must not be cached
       assert.equal(anon.headers['cache-control'], 'private, no-store');
       assert.equal(asVictim.headers['cache-control'], 'private, no-store');
+
+      // the binding decides, not allowScopes: the scope may be missing from the config
+      mock(app.config.cnpmcore, 'allowScopes', []);
+      const anonOutsideAllowScopes = await app.httpRequest().get(`/-/org/${victim.name}/package`).expect(200);
+      assert.equal(anonOutsideAllowScopes.body[publicPkg.name], 'write');
+      assert.equal(anonOutsideAllowScopes.body[privatePkg.name], undefined);
+      assert.equal(anonOutsideAllowScopes.headers['cache-control'], 'private, no-store');
+      await mock.restore();
 
       const admin = await TestUtil.createAdmin();
       const asAdmin = await app

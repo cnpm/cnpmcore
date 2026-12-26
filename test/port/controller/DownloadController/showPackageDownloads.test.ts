@@ -5,6 +5,7 @@ import { fileURLToPath } from 'node:url';
 import { app, mock } from '@eggjs/mock/bootstrap';
 
 import dayjs from '../../../../app/common/dayjs.ts';
+import { PackageRepository } from '../../../../app/repository/PackageRepository.ts';
 import { TestUtil, type TestUser } from '../../../../test/TestUtil.ts';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -571,6 +572,12 @@ describe('test/port/controller/DownloadController/showPackageDownloads.test.ts',
         .set('authorization', victim.authorization)
         .expect(200);
       assert.equal(own.body.downloads[0].downloads, 1);
+
+      // the aggregate endpoint only serves `total` and scopes, not single packages by id
+      const packageRepository = await app.getEggObject(PackageRepository);
+      const packageId = await packageRepository.findPackageId('@cnpm', 'dl-agg-private');
+      assert.ok(packageId);
+      await app.httpRequest().get(`/downloads/${packageId}/${start}:${end}`).expect(404);
 
       const scopeTotal = await app.httpRequest().get(`/downloads/@cnpm/${start}:${end}`).expect(200);
       assert.deepEqual(scopeTotal.body.downloads, []);
