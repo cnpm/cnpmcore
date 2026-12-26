@@ -304,7 +304,7 @@ npm access revoke @mycompany:frontend @mycompany/ui-lib \
 cnpmcore 支持基于 Team-Package 绑定的读取鉴权，对所有包生效，与包的 scope 是否在 `allowScopes` 中无关：
 
 - **无 team 绑定** = 所有人可读（无需登录）
-- **有 team 绑定** = 仅 team 成员可读
+- **有 team 绑定** = 仅 admin 和被授权 team 的成员可读
 
 ### 鉴权规则
 

@@ -304,7 +304,7 @@ npm access revoke @mycompany:frontend @mycompany/ui-lib \
 cnpmcore supports Team-Package binding based read authentication. It applies to every package, whether or not its scope is in `allowScopes`:
 
 - **no team binding** = publicly readable (no login required)
-- **has team binding** = only team members can read
+- **has team binding** = only admins and members of a bound team can read
 
 ### Authentication Flow
 
