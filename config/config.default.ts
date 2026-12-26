@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { join } from 'node:path';
 
-import type { Context, EggAppConfig } from 'egg';
+import type { Context, EggAppConfig, PartialEggConfig } from 'egg';
 import Redis from 'ioredis';
 import OSSClient from 'oss-cnpm';
 import { env } from 'read-env-value';
@@ -87,8 +87,10 @@ export interface NFSConfig {
   removeBeforeUpload: boolean;
 }
 
-export default function startConfig(appInfo: EggAppConfig) {
-  const config = {} as Record<string, any> & { nfs: NFSConfig };
+type DefaultConfig = PartialEggConfig & { nfs: NFSConfig };
+
+export default function startConfig(appInfo: EggAppConfig): DefaultConfig {
+  const config = {} as DefaultConfig;
 
   config.keys = env('CNPMCORE_EGG_KEYS', 'string', randomUUID());
   config.cnpmcore = cnpmcoreConfig;

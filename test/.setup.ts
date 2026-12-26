@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, vi } from 'vite-plus/test';
+import { afterAll, afterEach, beforeEach, vi } from 'vite-plus/test';
 
 import { PackageManagerService } from '../app/core/service/PackageManagerService.ts';
 import { TestUtil } from './TestUtil.ts';
@@ -24,3 +24,5 @@ afterEach(async () => {
   }
   // mock.restore() handled by @eggjs/mock/setup_vitest
 });
+
+afterAll(() => TestUtil.cleanupFixtures());

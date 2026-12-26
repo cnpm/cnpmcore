@@ -26,9 +26,24 @@ const CHECK_TIMEOUT = process.env.NODE_ENV === 'test' ? 1 : 60_000;
 const README_FILENAME_RE = /^README(\.\w{1,20})?$/i;
 const MARKDOWN_EXTENSION_RE = /\.m?a?r?k?d?o?w?n?$/i;
 
+// Filesystem APIs reject paths and link targets that contain NUL bytes.
+function hasValidTarPath(path: string, entry: tar.ReadEntry) {
+  return !path.includes('\0') && !entry.linkpath?.includes('\0');
+}
+
 interface ExtractedPackageFile {
   filename: string;
   localFile: string;
+}
+
+interface UnpkgWhiteList {
+  version: string;
+  allowPackages?: Record<string, { version: string }>;
+  allowScopes?: string[];
+  allowLargePackages?: Record<string, { version: string }>;
+  allowLargeScopes?: string[];
+  blockSyncScopes?: string[];
+  blockSyncPackages?: string[];
 }
 
 @SingletonProto({
@@ -121,7 +136,7 @@ export class PackageVersionFileService extends AbstractService {
     if (this.#unpkgWhiteListCurrentVersion === whiteListPackageVersion) return;
 
     // update the new version white list
-    const { manifest } = await this.packageManagerService.showPackageVersionManifest(
+    const { manifest }: { manifest?: UnpkgWhiteList } = await this.packageManagerService.showPackageVersionManifest(
       whiteListScope,
       whiteListPackageName,
       whiteListPackageVersion,
@@ -130,12 +145,12 @@ export class PackageVersionFileService extends AbstractService {
     );
     if (!manifest) return;
     this.#unpkgWhiteListCurrentVersion = manifest.version;
-    this.#unpkgWhiteListAllowPackages = manifest.allowPackages ?? ({} as any);
-    this.#unpkgWhiteListAllowScopes = manifest.allowScopes ?? ([] as any);
-    this.#unpkgWhiteListAllowLargePackages = manifest.allowLargePackages ?? ({} as any);
-    this.#unpkgWhiteListAllowLargeScopes = manifest.allowLargeScopes ?? ([] as any);
-    this.#unpkgWhiteListBlockSyncScopes = manifest.blockSyncScopes ?? ([] as any);
-    this.#unpkgWhiteListBlockSyncPackages = manifest.blockSyncPackages ?? ([] as any);
+    this.#unpkgWhiteListAllowPackages = manifest.allowPackages ?? {};
+    this.#unpkgWhiteListAllowScopes = manifest.allowScopes ?? [];
+    this.#unpkgWhiteListAllowLargePackages = manifest.allowLargePackages ?? {};
+    this.#unpkgWhiteListAllowLargeScopes = manifest.allowLargeScopes ?? [];
+    this.#unpkgWhiteListBlockSyncScopes = manifest.blockSyncScopes ?? [];
+    this.#unpkgWhiteListBlockSyncPackages = manifest.blockSyncPackages ?? [];
     this.logger.info(
       '[PackageVersionFileService.updateUnpkgWhiteList] version:%s, total %s packages, %s scopes, %s large packages, %s block sync scopes, %s block sync packages',
       whiteListPackageVersion,
@@ -212,8 +227,7 @@ export class PackageVersionFileService extends AbstractService {
 
   // sync package readme based on latest version
   async syncPackageReadme(pkg: Package, latestPkgVersion: PackageVersion) {
-    const dirname = `unpkg_${pkg.fullname.replace('/', '_')}@${latestPkgVersion.version}_latest_readme_${randomUUID()}`;
-    const tmpdir = await createTempDir(this.config.dataDir, dirname);
+    const tmpdir = await createTempDir(this.config.dataDir, `unpkg_${randomUUID()}`);
     const tarFile = `${tmpdir}.tgz`;
     const readmeFilenames: string[] = [];
     try {
@@ -230,6 +244,7 @@ export class PackageVersionFileService extends AbstractService {
         file: tarFile,
         cwd: tmpdir,
         strip: 1,
+        filter: hasValidTarPath,
       });
       const extractedFiles = await this.#listExtractedPackageFiles(tmpdir);
       for (const file of extractedFiles) {
@@ -281,8 +296,7 @@ export class PackageVersionFileService extends AbstractService {
     // check unpkg white list
     await this.checkPackageVersionInUnpkgWhiteList(pkg.scope, pkg.name, pkgVersion.version);
 
-    const dirname = `unpkg_${pkg.fullname.replace('/', '_')}@${pkgVersion.version}_${randomUUID()}`;
-    const tmpdir = await createTempDir(this.config.dataDir, dirname);
+    const tmpdir = await createTempDir(this.config.dataDir, `unpkg_${randomUUID()}`);
     const tarFile = `${tmpdir}.tgz`;
     const paths: string[] = [];
     const readmeFilenames: string[] = [];
@@ -300,6 +314,7 @@ export class PackageVersionFileService extends AbstractService {
         file: tarFile,
         cwd: tmpdir,
         strip: 1,
+        filter: hasValidTarPath,
       });
       const extractedFiles = await this.#listExtractedPackageFiles(tmpdir);
       for (const extractedFile of extractedFiles) {
