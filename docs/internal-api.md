@@ -639,7 +639,7 @@ Intranet deployments can relax the network rules in their own config file:
 | ------------------------- | ------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `hookAllowPrivateNetwork` | `false` | Allow any private/internal endpoint. Only enable this when every user who can create hooks is trusted.                                                              |
 | `hookAllowedHosts`        | `[]`    | Hostnames that skip the private network checks. `ci.corp.example.com` matches only that host; `.corp.example.com` or `*.corp.example.com` matches its subdomains. |
-| `hookAllowedCIDRs`        | `[]`    | Private IP ranges that endpoints may target, e.g. `['10.10.0.0/16']`. Applies to literal IP endpoints and to addresses resolved at delivery time. Blocked hostnames such as `ci.internal` also need `hookAllowedHosts`. A malformed entry stops the application from starting. |
+| `hookAllowedCIDRs`        | `[]`    | Private IP ranges that endpoints may target, e.g. `['10.10.0.0/16']`. Applies to literal IP endpoints and to addresses resolved at delivery time. Blocked hostnames such as `ci.internal` also need `hookAllowedHosts`. A malformed entry stops a standalone deployment from starting; when another app loads the cnpmcore modules, it makes hook requests and deliveries fail instead. |
 
 ```ts
 // config/config.prod.ts, merged into the defaults of config/config.default.ts

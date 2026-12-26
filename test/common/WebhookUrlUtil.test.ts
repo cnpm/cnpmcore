@@ -51,6 +51,7 @@ describe('test/common/WebhookUrlUtil.test.ts', () => {
       'http://192.168.1.1/x',
       'http://100.64.0.1/x',
       'http://169.254.169.254/latest/meta-data',
+      'http://168.63.129.16/machine/?comp=goalstate',
       'http://224.0.0.1/x',
       'http://255.255.255.255/x',
     ]) {

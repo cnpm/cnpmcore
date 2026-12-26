@@ -96,7 +96,8 @@ export class HookTriggerService {
     const { digest, payloadStr } = hook.signPayload(payload);
     const url = new URL(hook.endpoint);
     const dispatcher = getWebhookDispatcher(hook.endpoint, networkOptions);
-    const res = await this.httpClient.request(hook.endpoint, {
+    // request the parsed url, so the host that was checked is the host that gets contacted
+    const res = await this.httpClient.request(url.href, {
       method: 'POST',
       headers: {
         'content-type': 'application/json',

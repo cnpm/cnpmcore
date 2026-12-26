@@ -105,7 +105,7 @@ describe('test/core/service/HookTriggerService.test.ts', () => {
         `TriggerHook:${versionChange.changeId}:${hook.hookId}`,
       )) as TriggerHookTask;
       await hookTriggerService.executeTask(pushTask);
-      assert.ok(callEndpoint === hook.endpoint);
+      assert.equal(callEndpoint, 'http://foo.com/');
       assert.ok(callOptions);
       assert.ok(callOptions.method === 'POST');
       assert.ok(callOptions.headers);
@@ -136,6 +136,13 @@ describe('test/core/service/HookTriggerService.test.ts', () => {
         ),
         /private or loopback/,
       );
+    });
+
+    it('should request the same host that was checked', async () => {
+      // the http client would read this string as http://https/ci.example.com/hook
+      const oddHook = Object.assign(Object.create(hook), { endpoint: 'https:/ci.example.com/hook' });
+      assert.equal(await hookTriggerService.doExecuteTrigger(oddHook, {}), 200);
+      assert.equal(callEndpoint, 'https://ci.example.com/hook');
     });
 
     it('should deliver to private endpoints when allowed by config', async () => {

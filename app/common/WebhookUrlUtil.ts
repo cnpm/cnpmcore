@@ -34,6 +34,7 @@ function buildPrivateBlockList(): BlockList {
   list.addSubnet('10.0.0.0', 8, 'ipv4');
   list.addSubnet('100.64.0.0', 10, 'ipv4'); // CGNAT
   list.addSubnet('127.0.0.0', 8, 'ipv4');
+  list.addAddress('168.63.129.16', 'ipv4'); // Azure platform endpoint, only reachable from inside a VM
   list.addSubnet('169.254.0.0', 16, 'ipv4');
   list.addSubnet('172.16.0.0', 12, 'ipv4');
   list.addSubnet('192.0.0.0', 24, 'ipv4');

@@ -34,7 +34,8 @@ export interface CnpmcoreConfig {
    * private/internal IP ranges that webhook endpoints may target, e.g. `['10.10.0.0/16', 'fd00:1::/32']`.
    * Applies to literal IP endpoints and to addresses resolved at delivery time.
    * Hostnames such as `localhost` or `*.internal` still need `hookAllowedHosts`.
-   * A malformed entry stops the application from starting.
+   * A malformed entry stops a standalone deployment from starting. When cnpmcore modules are
+   * loaded by another app, it makes hook requests and deliveries fail instead.
    * Default is `[]`
    */
   hookAllowedCIDRs: string[];
