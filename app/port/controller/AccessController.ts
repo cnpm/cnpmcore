@@ -1,7 +1,7 @@
 import { Context, HTTPContext, HTTPController, HTTPMethod, HTTPMethodEnum, HTTPParam } from 'egg';
 import { ForbiddenError, NotFoundError, UnauthorizedError } from 'egg/errors';
 
-import { PackageAccessLevel } from '../../common/constants.ts';
+import { PackageAccessLevel, PRIVATE_CACHE_CONTROL } from '../../common/constants.ts';
 import { FULLNAME_REG_STRING, getFullname, getScopeAndName } from '../../common/PackageUtil.ts';
 import { AbstractController } from './AbstractController.ts';
 
@@ -23,7 +23,7 @@ export class AccessController extends AbstractController {
       throw err instanceof ForbiddenError || err instanceof UnauthorizedError ? new ForbiddenError('Forbidden') : err;
     });
     if (isTeamBound) {
-      ctx.set('cache-control', 'private, no-store');
+      ctx.set('cache-control', PRIVATE_CACHE_CONTROL);
     }
 
     const maintainers = await this.packageRepository.listPackageMaintainers(pkg.packageId);
@@ -50,7 +50,7 @@ export class AccessController extends AbstractController {
     // Omit team-private packages the caller cannot read (same policy as manifests).
     const { readable, hasTeamBound } = await this.userRoleManager.filterReadablePackages(ctx, pkgs);
     if (hasTeamBound) {
-      ctx.set('cache-control', 'private, no-store');
+      ctx.set('cache-control', PRIVATE_CACHE_CONTROL);
     }
     for (const pkg of readable) {
       res[getFullname(pkg.scope, pkg.name)] = PackageAccessLevel.write;

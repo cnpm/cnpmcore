@@ -120,6 +120,19 @@ describe('test/port/controller/package/ReadAccessAuth.test.ts', () => {
       });
     }
 
+    for (const suffix of [...readPaths, '/latest', '/latest/files/package.json', '/1.0.0/files/']) {
+      it(`should not let a shared cache store the response (${suffix || 'manifest'})`, async () => {
+        mock(app.config.cnpmcore, 'enableCDN', true);
+        mock(app.config.cnpmcore, 'enableUnpkg', true);
+        const res = await app
+          .httpRequest()
+          .get(`/@cnpm/private-pkg${suffix}`)
+          .set('authorization', teamMember.authorization)
+          .expect(suffix === '/latest/files/package.json' ? 302 : 200);
+        assert.equal(res.headers['cache-control'], 'private, no-store');
+      });
+    }
+
     // These spellings resolve to the same package under the shipped MySQL scope collation.
     const mysqlIt = database.type === DATABASE_TYPE.MySQL ? it : it.skip;
     for (const alias of ['@CNPM', '@CnPm', '@cnpm%20', '@c%C3%B1pm']) {

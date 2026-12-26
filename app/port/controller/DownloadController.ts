@@ -1,6 +1,7 @@
 import { Context, HTTPContext, HTTPController, HTTPMethod, HTTPMethodEnum, HTTPParam, Inject } from 'egg';
 import { NotFoundError, UnprocessableEntityError } from 'egg/errors';
 
+import { PRIVATE_CACHE_CONTROL } from '../../common/constants.ts';
 import dayjs from '../../common/dayjs.ts';
 import { FULLNAME_REG_STRING, getScopeAndName } from '../../common/PackageUtil.ts';
 import type { PackageVersionDownload } from '../../repository/model/PackageVersionDownload.ts';
@@ -29,7 +30,7 @@ export class DownloadController extends AbstractController {
   ) {
     const [scope, name] = getScopeAndName(fullname);
     if (await this.userRoleManager.checkReadAccess(ctx, scope, name)) {
-      ctx.set('cache-control', 'private, no-store');
+      ctx.set('cache-control', PRIVATE_CACHE_CONTROL);
     }
     const [startDate, endDate] = this.checkAndGetRange(range);
     const pkg = await this.getPackageEntityByFullname(fullname);
@@ -70,7 +71,7 @@ export class DownloadController extends AbstractController {
   async showPackageDownloads(@HTTPContext() ctx: Context, @HTTPParam() fullname: string, @HTTPParam() range: string) {
     const [scope, name] = getScopeAndName(fullname);
     if (await this.userRoleManager.checkReadAccess(ctx, scope, name)) {
-      ctx.set('cache-control', 'private, no-store');
+      ctx.set('cache-control', PRIVATE_CACHE_CONTROL);
     }
     const [startDate, endDate] = this.checkAndGetRange(range);
     const pkg = await this.getPackageEntityByFullname(fullname);

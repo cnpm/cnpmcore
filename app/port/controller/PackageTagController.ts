@@ -1,6 +1,7 @@
 import { HTTPContext, Context, HTTPBody, HTTPController, HTTPMethod, HTTPMethodEnum, HTTPParam, Inject } from 'egg';
 import { ForbiddenError } from 'egg/errors';
 
+import { PRIVATE_CACHE_CONTROL } from '../../common/constants.ts';
 import { FULLNAME_REG_STRING, getScopeAndName } from '../../common/PackageUtil.ts';
 import type { PackageManagerService } from '../../core/service/PackageManagerService.ts';
 import { TagRule, TagWithVersionRule } from '../typebox.ts';
@@ -21,7 +22,7 @@ export class PackageTagController extends AbstractController {
   async showTags(@HTTPContext() ctx: Context, @HTTPParam() fullname: string) {
     const [scope, name] = getScopeAndName(fullname);
     if (await this.userRoleManager.checkReadAccess(ctx, scope, name)) {
-      ctx.set('cache-control', 'private, no-store');
+      ctx.set('cache-control', PRIVATE_CACHE_CONTROL);
     }
     const packageEntity = await this.getPackageEntityByFullname(fullname);
     return await this.packageManagerService.distTags(packageEntity);

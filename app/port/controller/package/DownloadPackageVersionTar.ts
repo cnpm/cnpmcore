@@ -4,7 +4,7 @@ import { HTTPContext, Context, HTTPController, HTTPMethod, HTTPMethodEnum, HTTPP
 import { NotFoundError } from 'egg/errors';
 
 import type { NFSAdapter } from '../../../common/adapter/NFSAdapter.ts';
-import { SyncMode } from '../../../common/constants.ts';
+import { PRIVATE_CACHE_CONTROL, SyncMode } from '../../../common/constants.ts';
 import { FULLNAME_REG_STRING, getScopeAndName } from '../../../common/PackageUtil.ts';
 import type { PackageManagerService } from '../../../core/service/PackageManagerService.ts';
 import type { PackageSyncerService } from '../../../core/service/PackageSyncerService.ts';
@@ -45,6 +45,9 @@ export class DownloadPackageVersionTarController extends AbstractController {
   async download(@HTTPContext() ctx: Context, @HTTPParam() fullname: string, @HTTPParam() filenameWithVersion: string) {
     const [scope, name] = getScopeAndName(fullname);
     const isTeamBound = await this.userRoleManager.checkReadAccess(ctx, scope, name);
+    if (isTeamBound) {
+      ctx.set('cache-control', PRIVATE_CACHE_CONTROL);
+    }
     // tgz file storeKey: `/packages/${this.fullname}/${version}/${filename}`
     const version = this.getAndCheckVersionFromFilename(ctx, fullname, filenameWithVersion);
     const storeKey = `/packages/${fullname}/${version}/${filenameWithVersion}.tgz`;

@@ -1,7 +1,7 @@
 import { type Context, Inject, EggAppConfig, Logger } from 'egg';
 import { NotFoundError, UnavailableForLegalReasonsError } from 'egg/errors';
 
-import { SyncMode } from '../../common/constants.ts';
+import { PRIVATE_CACHE_CONTROL, SyncMode } from '../../common/constants.ts';
 import { getFullname, getScopeAndName } from '../../common/PackageUtil.ts';
 import type { Package as PackageEntity } from '../../core/entity/Package.ts';
 import type { PackageVersion as PackageVersionEntity } from '../../core/entity/PackageVersion.ts';
@@ -202,6 +202,15 @@ export abstract class AbstractController extends MiddlewareController {
     if (config.enableCDN) {
       ctx.set('cache-control', config.cdnCacheControlHeader);
       ctx.vary(config.cdnVaryHeader);
+    }
+  }
+
+  // Only some users can read a team-bound package, so a shared cache must not store its responses.
+  protected setPackageCacheHeaders(ctx: Context, isTeamBound: boolean) {
+    if (isTeamBound) {
+      ctx.set('cache-control', PRIVATE_CACHE_CONTROL);
+    } else {
+      this.setCDNHeaders(ctx);
     }
   }
 }
