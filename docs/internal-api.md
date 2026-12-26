@@ -311,9 +311,16 @@ Required. Must provide current password.
 | `cidr_whitelist` | array   | No       | IPs or CIDR ranges allowed to use the token (max 10) |
 
 The registry checks `cidr_whitelist` on every request that uses the token and answers `403` for other addresses.
-IPv4 entries only match IPv4 clients, and IPv6 entries only match IPv6 clients.
-Behind a reverse proxy, set `CNPMCORE_EGG_PROXY=true` and set `CNPMCORE_EGG_MAX_IPS_COUNT` to the number of trusted
-proxies. Otherwise the registry sees the address of the proxy, or an address that the client can forge.
+IPv4 entries only match IPv4 clients, and IPv6 entries only match IPv6 clients. Write IPv4 addresses in the plain
+notation: IPv4-mapped IPv6 entries such as `::ffff:10.0.0.1` are rejected with `422`.
+
+Behind a reverse proxy:
+
+- Set `CNPMCORE_EGG_PROXY=true`, otherwise the registry sees the address of the proxy.
+- Set `CNPMCORE_EGG_MAX_IPS_COUNT` to the number of trusted proxies. Without it a client can forge its address, so the
+  registry answers `403` to every token that has a `cidr_whitelist`.
+- Every proxy must append the address it received the request from to `X-Forwarded-For`, or replace the header with it.
+- Only let these proxies connect to the registry. A client that reaches it directly can set the header to any value.
 
 #### Example Request
 

@@ -5,7 +5,7 @@ import { AccessLevel, Inject, SingletonProto } from 'egg';
 import { ForbiddenError, UnauthorizedError } from 'egg/errors';
 import { isEmpty } from 'lodash-es';
 
-import { parseCidr } from '../../../app/common/CidrUtil.ts';
+import { isIpv4MappedIpv6, parseCidr } from '../../../app/common/CidrUtil.ts';
 import { getScopeAndName } from '../../../app/common/PackageUtil.ts';
 import { sha512 } from '../../../app/common/UserUtil.ts';
 import type { Package as PackageModel } from '../../../app/repository/model/Package.ts';
@@ -17,9 +17,6 @@ import { Package as PackageEntity } from '../entity/Package.ts';
 import { isGranularToken, type Token } from '../entity/Token.ts';
 
 const BEARER_TOKEN_RE = /^Bearer ([\w.-]+?)$/;
-
-const IPV4_MAPPED_IPV6 = new BlockList();
-IPV4_MAPPED_IPV6.addSubnet('::ffff:0:0', 96, 'ipv6');
 
 @SingletonProto({
   accessLevel: AccessLevel.PUBLIC,
@@ -109,7 +106,7 @@ export class TokenService extends AbstractService {
     if (ipVersion === 4) {
       return ipv4List.check(clientIp, 'ipv4');
     }
-    if (IPV4_MAPPED_IPV6.check(clientIp, 'ipv6')) {
+    if (isIpv4MappedIpv6(clientIp)) {
       return ipv4List.check(clientIp, 'ipv6');
     }
     return ipv6List.check(clientIp, 'ipv6');

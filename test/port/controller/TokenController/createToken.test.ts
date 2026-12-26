@@ -291,16 +291,26 @@ describe('cidr_whitelist enforcement', () => {
       .set('x-forwarded-for', '10.1.2.3')
       .expect(403);
 
+    // without the number of trusted proxies the client could forge the address, so the token is refused
     mock(app.config, 'proxy', true);
+    const res = await app
+      .httpRequest()
+      .get('/-/whoami')
+      .set('authorization', `Bearer ${token}`)
+      .set('x-forwarded-for', '10.1.2.3')
+      .expect(403);
+    assert.match(res.body.error, /must set config\.maxIpsCount/);
+    // tokens without a cidr_whitelist don't depend on the client ip
+    await app.httpRequest().get('/-/whoami').set('authorization', user.authorization).expect(200);
+
+    // one trusted proxy appends the real client ip, so an address the client put first is ignored
+    mock(app.config, 'maxIpsCount', 1);
     await app
       .httpRequest()
       .get('/-/whoami')
       .set('authorization', `Bearer ${token}`)
       .set('x-forwarded-for', '10.1.2.3')
       .expect(200);
-
-    // one trusted proxy appends the real client ip, so an address the client put first is ignored
-    mock(app.config, 'maxIpsCount', 1);
     await app
       .httpRequest()
       .get('/-/whoami')
@@ -317,7 +327,14 @@ describe('cidr_whitelist enforcement', () => {
 
   it('should 422 when cidr_whitelist has an invalid entry', async () => {
     const user = await TestUtil.createUser({ name: 'cidr-invalid-user' });
-    for (const entry of ['10.0.0.*', '10.0.0.0/33', '10.0.0.0/', 'example.com']) {
+    for (const entry of [
+      '10.0.0.*',
+      '10.0.0.0/33',
+      '10.0.0.0/',
+      '::ffff:10.0.0.1',
+      '::ffff:a00:1/128',
+      'example.com',
+    ]) {
       const res = await app
         .httpRequest()
         .post('/-/npm/v1/tokens')

@@ -90,8 +90,13 @@ CNPMCORE_CONFIG_SOURCE_REGISTRY_IS_CNPM=true
 ### 反向代理
 
 部署在 Nginx、SLB 等反向代理后面时，需要开启 `CNPMCORE_EGG_PROXY` 才能从 `X-Forwarded-For` 获取客户端真实 IP，
-token 的 `cidr_whitelist` 依赖这个 IP。`CNPMCORE_EGG_MAX_IPS_COUNT` 必须等于可信代理的层数，
-保持默认值 0 会使用请求头里的第一个 IP，而这个 IP 可以被客户端伪造。
+token 的 `cidr_whitelist` 依赖这个 IP。
+
+- `CNPMCORE_EGG_MAX_IPS_COUNT` 必须等于可信代理的层数。保持默认值 0 会使用请求头里的第一个 IP，
+  而这个 IP 可以被客户端伪造，所以此时所有设置了 `cidr_whitelist` 的 token 都会返回 `403`。
+- 每一层代理都必须把来源 IP 追加到 `X-Forwarded-For`（Nginx 使用 `$proxy_add_x_forwarded_for`），或者用来源 IP 覆盖它。
+- 应用端口只能允许这些代理访问。客户端如果能绕过代理直连应用，就可以伪造 `X-Forwarded-For`，
+  所以不要像本文的 `docker run` 示例那样把端口直接暴露到公网，例如改用 `-p 127.0.0.1:7001:7001`。
 
 ```bash
 CNPMCORE_EGG_PROXY=true
