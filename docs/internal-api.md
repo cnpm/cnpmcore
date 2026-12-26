@@ -628,20 +628,21 @@ Hooks are disabled unless `config.cnpmcore.hookEnable` is `true`.
 #### Endpoint rules
 
 - `endpoint` must be an `http:` or `https:` URL.
-- By default, endpoints on private or internal networks are rejected with `403`. This covers loopback, private, link-local and other special-use IP addresses, `localhost`, `*.local`, `*.internal` and cloud metadata hostnames. The check runs on create and update, and again at delivery time against the resolved address.
+- By default, endpoints on private or internal networks are rejected with `403`. This covers loopback, private, link-local and other special-use IP addresses, `localhost`, `*.local`, `*.internal` and cloud metadata hostnames. Create and update only check the hostname and literal IP addresses. A hostname that resolves to a private address is accepted there, and its deliveries fail.
 - Redirect responses are not followed and count as failed deliveries.
 - While the network checks apply, webhooks are delivered over a direct connection, and an outbound proxy set through `config.httpclient` is not used. If hooks must go through a proxy, set `hookAllowPrivateNetwork` or list the hosts in `hookAllowedHosts`, and block internal addresses at the proxy.
 - `secret` is never returned by the API. Responses contain `********` instead. Sending `********` back on update keeps the stored secret; on create it is rejected with `422`.
 
-Intranet deployments can relax the network rules in `config/config.default.ts` (or your own config):
+Intranet deployments can relax the network rules in their own config file:
 
 | Option                    | Default | Description                                                                                                                                                         |
 | ------------------------- | ------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `hookAllowPrivateNetwork` | `false` | Allow any private/internal endpoint. Only enable this when every user who can create hooks is trusted.                                                              |
 | `hookAllowedHosts`        | `[]`    | Hostnames that skip the private network checks. `ci.corp.example.com` matches only that host; `.corp.example.com` or `*.corp.example.com` matches its subdomains. |
-| `hookAllowedCIDRs`        | `[]`    | Private IP ranges that endpoints may target, e.g. `['10.10.0.0/16']`. Applies to literal IP endpoints and to addresses resolved at delivery time. A malformed entry stops the application from starting. |
+| `hookAllowedCIDRs`        | `[]`    | Private IP ranges that endpoints may target, e.g. `['10.10.0.0/16']`. Applies to literal IP endpoints and to addresses resolved at delivery time. Blocked hostnames such as `ci.internal` also need `hookAllowedHosts`. A malformed entry stops the application from starting. |
 
 ```ts
+// config/config.prod.ts, merged into the defaults of config/config.default.ts
 config.cnpmcore = {
   hookEnable: true,
   hookAllowedHosts: ['ci.corp.example.com'],
