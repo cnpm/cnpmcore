@@ -385,6 +385,7 @@ npm access grant read-only @mycompany:frontend @mycompany/secret-lib \
 ### CDN 缓存行为
 
 - 有 team 绑定的包，manifest、版本信息、文件和 tarball 的响应头都设为 `Cache-Control: private, no-store`，不会被 CDN 缓存
+- 如果 tarball 下载会跳转到对象存储，这个响应头只对跳转生效，需要另外配置对象存储和它的 CDN 不缓存这些包的 tarball
 - 无 team 绑定的包保持原有 CDN 缓存策略不变，与 scope 无关
 - 给包首次绑定 team 时，CDN 上已有的缓存不会自动清除，需要手动刷新这个包的 CDN 缓存，或者等待缓存过期
 
