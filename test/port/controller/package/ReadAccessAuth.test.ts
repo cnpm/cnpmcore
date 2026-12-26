@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 
 import { app, mock } from '@eggjs/mock/bootstrap';
 
-import { DEVELOPERS_TEAM } from '../../../../app/common/constants.ts';
+import { DEVELOPERS_TEAM, SyncMode } from '../../../../app/common/constants.ts';
 import { Package as PackageEntity } from '../../../../app/core/entity/Package.ts';
 import { TeamMember } from '../../../../app/core/entity/TeamMember.ts';
 import { TeamPackage } from '../../../../app/core/entity/TeamPackage.ts';
@@ -132,6 +132,22 @@ describe('test/port/controller/package/ReadAccessAuth.test.ts', () => {
         assert.equal(res.headers['cache-control'], 'private, no-store');
       });
     }
+
+    it('should not let a shared cache store a tarball proxied from upstream', async () => {
+      mock(app.config.cnpmcore, 'syncMode', SyncMode.proxy);
+      mock(app.config.cnpmcore, 'redirectNotFound', false);
+      app.mockHttpclient('https://registry.npmjs.org/@cnpm/private-pkg/-/private-pkg-2.0.0.tgz', 'GET', {
+        data: await TestUtil.readFixturesFile('registry.npmjs.org/foobar/-/foobar-1.0.0.tgz'),
+        headers: { 'cache-control': 'public, max-age=31557600' },
+        persist: false,
+      });
+      const res = await app
+        .httpRequest()
+        .get('/@cnpm/private-pkg/-/private-pkg-2.0.0.tgz')
+        .set('authorization', teamMember.authorization)
+        .expect(200);
+      assert.equal(res.headers['cache-control'], 'private, no-store');
+    });
 
     // These spellings resolve to the same package under the shipped MySQL scope collation.
     const mysqlIt = database.type === DATABASE_TYPE.MySQL ? it : it.skip;

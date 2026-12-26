@@ -200,7 +200,7 @@ curl http://localhost:7001/-/org/mycompany/team \
 npm team destroy @mycompany:frontend --registry=http://localhost:7001
 
 # HTTP
-curl -X DELETE http://localhost:7001/-/org/mycompany/team/frontend \
+curl -X DELETE http://localhost:7001/-/team/mycompany/frontend \
   -H "Authorization: Bearer <admin-token>"
 ```
 
@@ -295,35 +295,32 @@ npm access revoke @mycompany:frontend @mycompany/ui-lib \
 | 查看 Team / Team 信息 / Team 成员 | 登录用户                                        |
 | 添加 / 移除 Team 成员             | Admin、Org Owner 或 **Team Owner**              |
 | 授权 / 撤销包访问                 | Admin、Org Owner 或 **Team Owner**              |
-| 查看 Team 包列表                  | 登录用户                                        |
+| 查看 Team 包列表                  | Admin、Org Owner 或 Team 成员                   |
 
 > **Team Owner** 是 cnpmcore 的扩展角色。创建 Team 时，创建者自动成为 Team Owner。Team Owner 可以管理自己的团队，无需 Org 级别的 Owner 权限。
 
 ## 私有包读取鉴权
 
-cnpmcore 对 `allowScopes`（self scope）中的包支持基于 Team-Package 绑定的读取鉴权：
+cnpmcore 支持基于 Team-Package 绑定的读取鉴权，对所有包生效，与包的 scope 是否在 `allowScopes` 中无关：
 
-- **self scope + 无 team 绑定** = 所有人可读（无需登录）
-- **self scope + 有 team 绑定** = 仅 team 成员可读
+- **无 team 绑定** = 所有人可读（无需登录）
+- **有 team 绑定** = 仅 admin 和被授权 team 的成员可读
 
 ### 鉴权规则
 
 ```
 请求 GET /@scope/name（manifest / version / tarball）
   ↓
-scope 不在 allowScopes → 公开包，无需鉴权
-  ↓
-scope 在 allowScopes（self scope）：
-  1. 查找包是否有 Team-Package 绑定
-  2. 无绑定 → 放行（所有人可读）
-  3. 有绑定：
+查找包是否有 Team-Package 绑定
+  1. 无绑定 → 放行（所有人可读）
+  2. 有绑定：
      a. 未登录 → 401
      b. admin 用户 → 放行
      c. 用户在某个 Team 中且该 Team 被授权访问此包 → 放行
      d. 都不满足 → 403
 ```
 
-> **默认所有 self scope 包都是公开可读的。** 只有通过 Team-Package 绑定后，才会对该包启用读取鉴权。
+> **默认所有包都是公开可读的。** 只有通过 Team-Package 绑定后，才会对该包启用读取鉴权。
 
 ### 使用流程
 
@@ -387,8 +384,10 @@ npm access grant read-only @mycompany:frontend @mycompany/secret-lib \
 
 ### CDN 缓存行为
 
-- self scope 包的响应头设为 `Cache-Control: private, no-store`，不会被 CDN 缓存
-- 非 self scope 包保持原有 CDN 缓存策略不变
+- 有 team 绑定的包，manifest、版本信息、文件和 tarball 的响应头都设为 `Cache-Control: private, no-store`，不会被 CDN 缓存
+- 如果 tarball 下载会跳转到对象存储，这个响应头只对跳转生效，需要另外配置对象存储和它的 CDN 不缓存这些包的 tarball
+- 无 team 绑定的包保持原有 CDN 缓存策略不变，与 scope 无关
+- 给包首次绑定 team 时，CDN 上已有的缓存不会自动清除，需要手动刷新这个包的 CDN 缓存，或者等待缓存过期
 
 ## API 接口列表
 
