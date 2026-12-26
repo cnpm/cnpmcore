@@ -71,6 +71,10 @@ export class DownloadPackageVersionTarController extends AbstractController {
       if (this.config.cnpmcore.syncMode === SyncMode.proxy) {
         // proxy mode package version not found.
         const tgzStream = await this.getTgzProxyStream(ctx, fullname, version);
+        if (isTeamBound) {
+          // the upstream response headers were just copied, including its cache-control
+          ctx.set('cache-control', PRIVATE_CACHE_CONTROL);
+        }
         this.packageManagerService.plusPackageVersionCounter(fullname, version, isTeamBound);
         const passThroughRemoteStream = new PassThrough();
         tgzStream.pipe(passThroughRemoteStream);
