@@ -1085,6 +1085,7 @@
       "put": {
         "tags": ["Search", "Administration"],
         "summary": "Synchronize a package into search",
+        "description": "Requires the token of an administrator.",
         "operationId": "syncSearchPackage",
         "security": [
           {
@@ -1106,6 +1107,7 @@
       "delete": {
         "tags": ["Search", "Administration"],
         "summary": "Delete a package from search",
+        "description": "Requires the token of an administrator.",
         "operationId": "deleteSearchPackage",
         "security": [
           {
