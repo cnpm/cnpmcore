@@ -1083,7 +1083,7 @@
         }
       ],
       "put": {
-        "tags": ["Search"],
+        "tags": ["Search", "Administration"],
         "summary": "Synchronize a package into search",
         "operationId": "syncSearchPackage",
         "security": [
@@ -1104,7 +1104,7 @@
         }
       },
       "delete": {
-        "tags": ["Search"],
+        "tags": ["Search", "Administration"],
         "summary": "Delete a package from search",
         "operationId": "deleteSearchPackage",
         "security": [
