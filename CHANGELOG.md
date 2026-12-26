@@ -1,5 +1,9 @@
 # Changelog
 
+## <small>4.37.15 (2026-12-26)</small>
+
+* fix: restrict team package listing to members and admins (#1175) ([98e1a78](https://github.com/cnpm/cnpmcore/commit/98e1a78)), closes [#1175](https://github.com/cnpm/cnpmcore/issues/1175)
+
 ## <small>4.37.14 (2026-12-26)</small>
 
 * fix: gate private package metadata reads with checkReadAccess (#1172) ([89ae833](https://github.com/cnpm/cnpmcore/commit/89ae833)), closes [#1172](https://github.com/cnpm/cnpmcore/issues/1172)
