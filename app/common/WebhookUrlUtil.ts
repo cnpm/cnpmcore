@@ -47,8 +47,7 @@ function buildPrivateBlockList(): BlockList {
   list.addSubnet('240.0.0.0', 4, 'ipv4'); // reserved + broadcast
   // IPv6 unspecified / loopback / ULA / link-local / multicast / NAT64 / 6to4 / documentation.
   // IPv4-mapped IPv6 addresses (any notation) are matched against the IPv4 rules above.
-  list.addAddress('::', 'ipv6');
-  list.addAddress('::1', 'ipv6');
+  list.addSubnet('::', 96, 'ipv6'); // unspecified, loopback and deprecated IPv4-compatible addresses
   list.addSubnet('64:ff9b::', 96, 'ipv6');
   list.addSubnet('64:ff9b:1::', 48, 'ipv6');
   list.addSubnet('2001:db8::', 32, 'ipv6');
@@ -87,7 +86,7 @@ const allowListCache = new Map<string, BlockList>();
 /** Build a BlockList from `hookAllowedCIDRs` entries (`10.0.0.0/8`, `fd00::/8` or a single address). */
 export function buildWebhookAllowList(cidrs?: string[]): BlockList | undefined {
   if (!cidrs?.length) return;
-  const key = cidrs.join(',');
+  const key = JSON.stringify(cidrs);
   const cached = allowListCache.get(key);
   if (cached) return cached;
   const list = new BlockList();

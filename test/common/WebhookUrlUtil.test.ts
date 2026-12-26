@@ -41,6 +41,7 @@ describe('test/common/WebhookUrlUtil.test.ts', () => {
       'http://metadata.google.internal/x',
       'http://[::1]/x',
       'http://[::]/x',
+      'http://[::127.0.0.1]/x',
       'http://[::ffff:127.0.0.1]/x',
       'http://[::ffff:7f00:1]/x',
       'http://[fd00::1]/x',
