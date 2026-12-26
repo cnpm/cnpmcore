@@ -200,7 +200,7 @@ curl http://localhost:7001/-/org/mycompany/team \
 npm team destroy @mycompany:frontend --registry=http://localhost:7001
 
 # HTTP
-curl -X DELETE http://localhost:7001/-/org/mycompany/team/frontend \
+curl -X DELETE http://localhost:7001/-/team/mycompany/frontend \
   -H "Authorization: Bearer <admin-token>"
 ```
 
@@ -384,8 +384,8 @@ npm access grant read-only @mycompany:frontend @mycompany/secret-lib \
 
 ### CDN Cache Behavior
 
-- Self scope packages have `Cache-Control: private, no-store` header, will not be cached by CDN
-- Non-self scope packages retain the original CDN caching strategy
+- The manifest (`GET /@scope/name`) of a package with a team binding has the `Cache-Control: private, no-store` header and will not be cached by CDN
+- Packages without a team binding retain the original CDN caching strategy, whatever their scope
 
 ## API Endpoints
 

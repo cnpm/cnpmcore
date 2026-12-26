@@ -200,7 +200,7 @@ curl http://localhost:7001/-/org/mycompany/team \
 npm team destroy @mycompany:frontend --registry=http://localhost:7001
 
 # HTTP
-curl -X DELETE http://localhost:7001/-/org/mycompany/team/frontend \
+curl -X DELETE http://localhost:7001/-/team/mycompany/frontend \
   -H "Authorization: Bearer <admin-token>"
 ```
 
@@ -384,8 +384,8 @@ npm access grant read-only @mycompany:frontend @mycompany/secret-lib \
 
 ### CDN 缓存行为
 
-- self scope 包的响应头设为 `Cache-Control: private, no-store`，不会被 CDN 缓存
-- 非 self scope 包保持原有 CDN 缓存策略不变
+- 有 team 绑定的包，manifest（`GET /@scope/name`）的响应头设为 `Cache-Control: private, no-store`，不会被 CDN 缓存
+- 无 team 绑定的包保持原有 CDN 缓存策略不变，与 scope 无关
 
 ## API 接口列表
 
