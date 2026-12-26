@@ -1,7 +1,7 @@
 import { HTTPContext, Context, HTTPController, HTTPMethod, HTTPMethodEnum, HTTPParam, Inject } from 'egg';
 
 import { ABBREVIATED_META_TYPE, SyncMode } from '../../../common/constants.ts';
-import { FULLNAME_REG_STRING, getScopeAndName, calculateIntegrity } from '../../../common/PackageUtil.ts';
+import { FULLNAME_REG_STRING, getScopeAndName, calculateShasum } from '../../../common/PackageUtil.ts';
 import { isSyncWorkerRequest } from '../../../common/SyncUtil.ts';
 import { DIST_NAMES } from '../../../core/entity/Package.ts';
 import { BugVersionService } from '../../../core/service/BugVersionService.ts';
@@ -115,31 +115,30 @@ export class ShowPackageController extends AbstractController {
       }
     }
 
-    const [scope, name] = getScopeAndName(fullname);
     if (this.config.cnpmcore.syncMode === SyncMode.proxy) {
-      // proxy mode
       const fileType = isFullManifests ? DIST_NAMES.FULL_MANIFESTS : DIST_NAMES.ABBREVIATED_MANIFESTS;
       const { data: sourceManifest } = await this.proxyCacheService.getProxyResponse(ctx, {
         dataType: 'json',
       });
       const pkgManifest = this.proxyCacheService.replaceTarballUrl(sourceManifest, fileType);
 
-      const nfsBytes = Buffer.from(JSON.stringify(pkgManifest));
-      const { shasum: etag } = await calculateIntegrity(nfsBytes);
-      return { data: nfsBytes, etag, blockReason: '' };
+      const data = Buffer.from(JSON.stringify(pkgManifest));
+      return { data, etag: calculateShasum(data), blockReason: '' };
     }
 
-    // sync mode
-    let result: { etag: string; data: unknown; blockReason: string };
-    if (isFullManifests) {
-      result = await this.packageManagerService.listPackageFullManifests(scope, name, isSync);
-    } else {
-      result = await this.packageManagerService.listPackageAbbreviatedManifests(scope, name, isSync);
-    }
-    return {
-      ...result,
-      data: result.data ? Buffer.from(JSON.stringify(result.data)) : null,
-    };
+    const [scope, name] = getScopeAndName(fullname);
+    const {
+      etag,
+      data: manifest,
+      bytes,
+      blockReason,
+    } = isFullManifests
+      ? await this.packageManagerService.listPackageFullManifests(scope, name, isSync)
+      : await this.packageManagerService.listPackageAbbreviatedManifests(scope, name, isSync);
+    if (bytes) return { etag, blockReason, data: bytes };
+
+    const data = manifest ? Buffer.from(JSON.stringify(manifest)) : null;
+    return { etag, blockReason, data };
   }
 
   private async getFullManifestsBytesWithJSONBuilder(fullname: string, isFullManifests: boolean) {

@@ -1,4 +1,18 @@
 import fs from 'node:fs/promises';
+import path from 'node:path';
+
+import { TestUtil } from '../TestUtil.ts';
+
+export async function createNpmFixture() {
+  const demoDir = await TestUtil.copyFixtures('demo');
+  const root = path.dirname(demoDir);
+  return {
+    demoDir,
+    fooPkgDir: TestUtil.getFixtures('@cnpm/foo'),
+    cacheDir: path.join(root, 'cache'),
+    userconfig: path.join(root, '.npmrc'),
+  };
+}
 
 export async function npmLogin(registry: string, userconfig: string) {
   const response = await fetch(`${registry}/-/user/org.couchdb.user:testuser`, {

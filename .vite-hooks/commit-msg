@@ -1,0 +1,10 @@
+#!/bin/sh
+subject=$(head -n 1 "$1")
+case "$subject" in
+  "Merge "*|"Revert "*|"Release "*|"fixup! "*|"squash! "*|"amend! "*) exit 0 ;;
+esac
+
+if ! printf '%s\n' "$subject" | grep -Eq '^[a-z][a-z0-9-]*(\([^)]+\))?!?: [^[:space:]]'; then
+  echo 'Use a conventional commit subject, e.g. fix(sync): retry failed downloads' >&2
+  exit 1
+fi

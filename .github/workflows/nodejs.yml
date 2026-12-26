@@ -27,10 +27,28 @@ jobs:
         uses: taiki-e/checkout-action@7d1e50e93dc4fb3bba58f85018fadf77898aee8b # v1
 
       - name: Audit GitHub Actions
-        uses: zizmorcore/zizmor-action@85b2b9fb8e3325e7a23d7d0a9d7ba5ae0f999e3e # v0.7.1
+        uses: zizmorcore/zizmor-action@1b4550e929643b8b26a62303c6bd64814271a4f1 # v0.9.2
         with:
           advanced-security: false
           annotations: true
+
+  workflow-autofix:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+
+    concurrency:
+      group: workflow-autofix-${{ github.workflow }}-#${{ github.event.pull_request.number || github.head_ref || github.ref }}
+      cancel-in-progress: true
+
+    steps:
+      - name: Checkout Git Source
+        uses: taiki-e/checkout-action@7d1e50e93dc4fb3bba58f85018fadf77898aee8b # v1
+
+      - name: Check workflow pinning, injection and credentials
+        uses: fitzyracing1/workflow-autofix@841368b11a5d448c0526a0705d722b455690529b # v0.3.0
+        with:
+          mode: check
+          sponsor-note: true
 
   typecheck:
     runs-on: ubuntu-latest
@@ -43,10 +61,18 @@ jobs:
       - name: Checkout Git Source
         uses: taiki-e/checkout-action@7d1e50e93dc4fb3bba58f85018fadf77898aee8b # v1
 
+      - name: Check for paired, append-only migrations
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || github.event.before }}
+        run: |
+          git fetch --no-tags --depth=1 origin "$BASE_SHA"
+          bash scripts/check-migrations.sh "$BASE_SHA"
+
       - name: Use Node.js
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         with:
-          node-version: 24
+          node-version: 26
+          check-latest: true
           # project does not commit a lockfile; disable setup-node npm auto-cache (would fail: lock file not found)
           package-manager-cache: false
 
@@ -63,6 +89,12 @@ jobs:
             run: ut fmtcheck
           - name: Typecheck
             run: ut typecheck
+
+      - name: Check OpenAPI and its generated bundle
+        run: |
+          ut api-docs:lint
+          ut api-docs:build
+          git diff --exit-code -- docs/openapi.json
 
       - name: Build
         run: ut tsc && ut tsc:prod
@@ -110,9 +142,10 @@ jobs:
           wait: 0
 
       - name: Use Node.js
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         with:
-          node-version: 24
+          node-version: 26
+          check-latest: true
           # project does not commit a lockfile; disable setup-node npm auto-cache (would fail: lock file not found)
           package-manager-cache: false
 
@@ -398,7 +431,7 @@ jobs:
       # Label used to access the service container
       postgres:
         # Docker Hub image
-        image: postgres:18
+        image: postgres:19
         # Provide the password for postgres
         env:
           POSTGRES_PASSWORD: postgres
@@ -450,9 +483,10 @@ jobs:
           wait: 0
 
       - name: Use Node.js ${{ matrix.node-version }}
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         with:
           node-version: ${{ matrix.node-version }}
+          check-latest: true
           # project does not commit a lockfile; disable setup-node npm auto-cache (would fail: lock file not found)
           package-manager-cache: false
 
@@ -491,8 +525,17 @@ jobs:
           CNPMCORE_CONFIG_ENABLE_ES: true
           CNPMCORE_CONFIG_ES_CLIENT_NODE: http://localhost:9200
 
+      - &check-fixtures
+        name: Check for changes to shared fixtures
+        run: |
+          changes=$(git status --porcelain --ignored -- test/fixtures)
+          if [ -n "$changes" ]; then
+            echo "$changes"
+            exit 1
+          fi
+
       - name: Code Coverage
-        uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7
+        uses: codecov/codecov-action@84b928902c8a96b3233d9019a0c1384c2a593d32 # v7
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
 
@@ -536,9 +579,10 @@ jobs:
         run: bash ./prepare-database-mysql.sh
 
       - name: Use Node.js ${{ matrix.node-version }}
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         with:
           node-version: ${{ matrix.node-version }}
+          check-latest: true
           # project does not commit a lockfile; disable setup-node npm auto-cache (would fail: lock file not found)
           package-manager-cache: false
 
@@ -558,8 +602,10 @@ jobs:
           EGG_FILE_PARALLELISM: true
           CNPMCORE_CONFIG_ENABLE_JSON_BUILDER: ${{ matrix.enableJSONBuilder }}
 
+      - *check-fixtures
+
       - name: Code Coverage
-        uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7
+        uses: codecov/codecov-action@84b928902c8a96b3233d9019a0c1384c2a593d32 # v7
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
 
@@ -605,9 +651,10 @@ jobs:
         uses: taiki-e/checkout-action@7d1e50e93dc4fb3bba58f85018fadf77898aee8b # v1
 
       - name: Use Node.js ${{ matrix.node-version }}
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         with:
           node-version: ${{ matrix.node-version }}
+          check-latest: true
           # project does not commit a lockfile; disable setup-node npm auto-cache (would fail: lock file not found)
           package-manager-cache: false
 
@@ -638,8 +685,10 @@ jobs:
           CNPMCORE_NFS_S3_CLIENT_FORCE_PATH_STYLE: true
           # CNPMCORE_NFS_S3_CLIENT_DISABLE_URL: true
 
+      - *check-fixtures
+
       - name: Code Coverage
-        uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7
+        uses: codecov/codecov-action@84b928902c8a96b3233d9019a0c1384c2a593d32 # v7
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
 

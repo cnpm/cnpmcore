@@ -2123,7 +2123,7 @@
         }
       }
     },
-    "/v1/hooks": {
+    "/-/npm/v1/hooks": {
       "get": {
         "tags": ["Hook"],
         "summary": "List hooks",
@@ -2157,7 +2157,7 @@
         }
       }
     },
-    "/v1/hooks/hook": {
+    "/-/npm/v1/hooks/hook": {
       "post": {
         "tags": ["Hook"],
         "summary": "Create a hook",
@@ -2183,7 +2183,7 @@
         }
       }
     },
-    "/v1/hooks/hook/{id}": {
+    "/-/npm/v1/hooks/hook/{id}": {
       "parameters": [
         {
           "$ref": "#/components/parameters/Id"
