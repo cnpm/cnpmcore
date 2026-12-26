@@ -316,10 +316,12 @@ notation: IPv4-mapped IPv6 entries such as `::ffff:10.0.0.1` are rejected with `
 
 Behind a reverse proxy:
 
-- Set `CNPMCORE_EGG_PROXY=true`, otherwise the registry sees the address of the proxy.
+- Set `CNPMCORE_EGG_PROXY=true`. Otherwise the registry only sees the address of the proxy, and a `cidr_whitelist` that
+  contains this address lets everyone in.
 - Set `CNPMCORE_EGG_MAX_IPS_COUNT` to the number of trusted proxies. Without it a client can forge its address, so the
   registry answers `403` to every token that has a `cidr_whitelist`.
-- Every proxy must append the address it received the request from to `X-Forwarded-For`, or replace the header with it.
+- Every proxy must append the address it received the request from to `X-Forwarded-For`. Only the outermost proxy may
+  replace the header with that address instead.
 - Only let these proxies connect to the registry. A client that reaches it directly can set the header to any value.
 
 #### Example Request

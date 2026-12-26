@@ -300,6 +300,14 @@ describe('cidr_whitelist enforcement', () => {
       .set('x-forwarded-for', '10.1.2.3')
       .expect(403);
     assert.match(res.body.error, /must set config\.maxIpsCount/);
+    // egg turns the deprecated maxProxyCount into maxProxyCount + 1 addresses, which still includes a forged one
+    mock(app.config, 'maxProxyCount', 1);
+    await app
+      .httpRequest()
+      .get('/-/whoami')
+      .set('authorization', `Bearer ${token}`)
+      .set('x-forwarded-for', '10.1.2.3, 192.0.2.1')
+      .expect(403);
     // tokens without a cidr_whitelist don't depend on the client ip
     await app.httpRequest().get('/-/whoami').set('authorization', user.authorization).expect(200);
 

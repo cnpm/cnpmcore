@@ -88,8 +88,10 @@ export class UserRoleManager {
   // Behind a proxy without a limit on the forwarded addresses, ctx.ip is the first one in the
   // X-Forwarded-For header, which the client can set to any value.
   private get isClientIpForgeable() {
-    const { proxy, maxIpsCount, maxProxyCount } = this.config;
-    return proxy && !(maxIpsCount > 0) && !(maxProxyCount > 0);
+    // the deprecated maxProxyCount doesn't count: egg keeps one more address than it says, so a
+    // deployment that sets it to the number of proxies still takes an address from the client
+    const { proxy, maxIpsCount } = this.config;
+    return proxy && !(maxIpsCount > 0);
   }
 
   // {
