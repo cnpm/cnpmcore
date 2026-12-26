@@ -295,35 +295,32 @@ npm access revoke @mycompany:frontend @mycompany/ui-lib \
 | View Teams / Team info / Team members | Logged-in user                                       |
 | Add / Remove Team member              | Admin, Org Owner, or **Team Owner**                  |
 | Grant / Revoke package access         | Admin, Org Owner, or **Team Owner**                  |
-| View Team packages                    | Logged-in user                                       |
+| View Team packages                    | Admin, Org Owner, or Team member                     |
 
 > **Team Owner** is a cnpmcore extension role. When a team is created, the creator is automatically added as the team owner. Team owners can manage their own team without needing org-level owner permissions.
 
 ## Private Package Read Authentication
 
-cnpmcore supports Team-Package binding based read authentication for packages in `allowScopes` (self scope):
+cnpmcore supports Team-Package binding based read authentication. It applies to every package, whether or not its scope is in `allowScopes`:
 
-- **self scope + no team binding** = publicly readable (no login required)
-- **self scope + has team binding** = only team members can read
+- **no team binding** = publicly readable (no login required)
+- **has team binding** = only team members can read
 
 ### Authentication Flow
 
 ```
 Request GET /@scope/name (manifest / version / tarball)
   ↓
-scope not in allowScopes → public package, no auth needed
-  ↓
-scope in allowScopes (self scope):
-  1. Check if package has Team-Package binding
-  2. No binding → allow (publicly readable)
-  3. Has binding:
+Check if package has Team-Package binding
+  1. No binding → allow (publicly readable)
+  2. Has binding:
      a. Not logged in → 401
      b. Admin user → allow
      c. User is in a Team that has access to this package → allow
      d. None of the above → 403
 ```
 
-> **By default, all self scope packages are publicly readable.** Read authentication is only enabled after a Team-Package binding is created.
+> **By default, all packages are publicly readable.** Read authentication is only enabled after a Team-Package binding is created.
 
 ### Usage Guide
 
