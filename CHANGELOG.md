@@ -1,5 +1,9 @@
 # Changelog
 
+## <small>4.37.14 (2026-12-26)</small>
+
+* fix: gate private package metadata reads with checkReadAccess (#1172) ([89ae833](https://github.com/cnpm/cnpmcore/commit/89ae833)), closes [#1172](https://github.com/cnpm/cnpmcore/issues/1172)
+
 ## <small>4.37.13 (2026-12-26)</small>
 
 * fix: make CacheAdapter lock and unlock atomic (#1239) ([00e0f61](https://github.com/cnpm/cnpmcore/commit/00e0f61)), closes [#1239](https://github.com/cnpm/cnpmcore/issues/1239)
