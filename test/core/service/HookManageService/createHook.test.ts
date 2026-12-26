@@ -48,6 +48,19 @@ describe('test/core/service/HookManageService/createHook.test.ts', () => {
     assert.ok(hook.enable === true);
   });
 
+  it('should reject the masked placeholder as secret', async () => {
+    await assert.rejects(
+      hookManageService.createHook({
+        type: HookType.Package,
+        ownerId: 'mock_owner_id',
+        name: 'foo_package',
+        endpoint: 'http://foo.com',
+        secret: '********',
+      }),
+      { name: 'UnprocessableEntityError', message: 'secret must not be the masked placeholder' },
+    );
+  });
+
   describe('private network endpoints', () => {
     let seq = 0;
     const create = (endpoint: string) =>

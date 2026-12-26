@@ -144,7 +144,16 @@ describe('test/core/service/HookTriggerService.test.ts', () => {
       assert.equal(await hookTriggerService.doExecuteTrigger(privateHook, { foo: 'bar' }), 200);
       assert.equal(callEndpoint, 'http://10.0.0.5/hook');
       assert.equal(callOptions.followRedirect, false);
-      assert.equal(callOptions.dispatcher, undefined);
+      // a `dispatcher: undefined` key would override config.httpclient.request.dispatcher
+      assert.ok(!('dispatcher' in callOptions));
+    });
+
+    it('should not override the client dispatcher for hookAllowedHosts', async () => {
+      mock(app.config.cnpmcore, 'hookAllowedHosts', ['jenkins.corp.internal']);
+      const allowedHook = Object.assign(Object.create(hook), { endpoint: 'http://jenkins.corp.internal/hook' });
+      assert.equal(await hookTriggerService.doExecuteTrigger(allowedHook, { foo: 'bar' }), 200);
+      assert.equal(callEndpoint, 'http://jenkins.corp.internal/hook');
+      assert.ok(!('dispatcher' in callOptions));
     });
 
     it('should use an allowlist-aware dispatcher for hookAllowedCIDRs', async () => {

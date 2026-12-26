@@ -95,6 +95,7 @@ export class HookTriggerService {
     assertSafeWebhookEndpoint(hook.endpoint, networkOptions);
     const { digest, payloadStr } = hook.signPayload(payload);
     const url = new URL(hook.endpoint);
+    const dispatcher = getWebhookDispatcher(hook.endpoint, networkOptions);
     const res = await this.httpClient.request(hook.endpoint, {
       method: 'POST',
       headers: {
@@ -109,7 +110,8 @@ export class HookTriggerService {
       data: payloadStr,
       // never follow redirects; unless allowed by config, refuse private/loopback addresses after DNS resolution
       followRedirect: false,
-      dispatcher: getWebhookDispatcher(hook.endpoint, networkOptions),
+      // leave the key out when unset: `dispatcher: undefined` would override config.httpclient.request.dispatcher
+      ...(dispatcher ? { dispatcher } : {}),
     });
     if (res.status >= 200 && res.status < 300) {
       return res.status;

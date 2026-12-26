@@ -53,6 +53,22 @@ describe('test/port/controller/hook/HookController.test.ts', () => {
     });
   });
 
+  it('should 422 when creating a hook with the masked secret', async () => {
+    const res = await app
+      .httpRequest()
+      .post('/-/npm/v1/hooks/hook')
+      .set('authorization', user.authorization)
+      .set('user-agent', user.ua)
+      .send({
+        type: 'scope',
+        name: '@cnpmcore',
+        endpoint: 'https://example.com/webhook',
+        secret: '********',
+      })
+      .expect(422);
+    assert.match(String(res.body.error || res.text || ''), /secret must not be the masked placeholder/);
+  });
+
   it('should 403 reject private webhook endpoint', async () => {
     const res = await app
       .httpRequest()

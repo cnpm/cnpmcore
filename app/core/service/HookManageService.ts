@@ -1,5 +1,5 @@
 import { AccessLevel, Inject, SingletonProto, Config } from 'egg';
-import { ForbiddenError, NotFoundError } from 'egg/errors';
+import { ForbiddenError, NotFoundError, UnprocessableEntityError } from 'egg/errors';
 
 import type { HookType } from '../../common/enum/Hook.ts';
 import {
@@ -54,6 +54,10 @@ export class HookManageService {
   }
 
   async createHook(cmd: CreateHookCommand): Promise<Hook> {
+    // the placeholder is public, so a hook signed with it could be forged by anyone
+    if (cmd.secret === MASKED_WEBHOOK_SECRET) {
+      throw new UnprocessableEntityError('secret must not be the masked placeholder');
+    }
     assertSafeWebhookEndpoint(cmd.endpoint, this.webhookNetworkOptions);
     const hooks = await this.hookRepository.listHooksByOwnerId(cmd.ownerId);
     // FIXME: 会有并发问题，需要有一个用户全局锁去记录

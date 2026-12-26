@@ -18,6 +18,9 @@ export interface CnpmcoreConfig {
    * other special-use addresses, `localhost`, `*.local`, `*.internal`, cloud metadata hostnames).
    * Only enable this when every user allowed to create hooks is trusted (e.g. an intranet registry).
    * Non-http(s) endpoints are always rejected and redirects are never followed.
+   * With the checks on, webhooks are delivered over a direct connection and an outbound proxy
+   * set through `config.httpclient` is not used. If hooks must go through a proxy, enable this
+   * (or list the hosts in `hookAllowedHosts`) and block internal addresses at the proxy.
    * Default is `false`
    */
   hookAllowPrivateNetwork: boolean;
@@ -31,6 +34,7 @@ export interface CnpmcoreConfig {
    * private/internal IP ranges that webhook endpoints may target, e.g. `['10.10.0.0/16', 'fd00:1::/32']`.
    * Applies to literal IP endpoints and to addresses resolved at delivery time.
    * Hostnames such as `localhost` or `*.internal` still need `hookAllowedHosts`.
+   * A malformed entry stops the application from starting.
    * Default is `[]`
    */
   hookAllowedCIDRs: string[];
