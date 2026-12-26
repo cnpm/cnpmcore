@@ -5,6 +5,7 @@ import { AccessLevel, Inject, SingletonProto } from 'egg';
 import { ForbiddenError, UnauthorizedError } from 'egg/errors';
 import { isEmpty } from 'lodash-es';
 
+import { parseCidr } from '../../../app/common/CidrUtil.ts';
 import { getScopeAndName } from '../../../app/common/PackageUtil.ts';
 import { sha512 } from '../../../app/common/UserUtil.ts';
 import type { Package as PackageModel } from '../../../app/repository/model/Package.ts';
@@ -17,7 +18,6 @@ import { isGranularToken, type Token } from '../entity/Token.ts';
 
 const BEARER_TOKEN_RE = /^Bearer ([\w.-]+?)$/;
 
-const CIDR_PREFIX_RE = /^\d{1,3}$/;
 const IPV4_MAPPED_IPV6 = new BlockList();
 IPV4_MAPPED_IPV6.addSubnet('::ffff:0:0', 96, 'ipv6');
 
@@ -100,19 +100,11 @@ export class TokenService extends AbstractService {
     const ipv4List = new BlockList();
     const ipv6List = new BlockList();
     for (const entry of whitelist) {
-      const [addr, prefix, ...rest] = entry.split('/');
-      const addrVersion = isIP(addr);
-      if (!addrVersion || rest.length > 0) continue;
-      const list = addrVersion === 6 ? ipv6List : ipv4List;
-      const entryFamily = addrVersion === 6 ? 'ipv6' : 'ipv4';
-      if (prefix === undefined) {
-        list.addAddress(addr, entryFamily);
-        continue;
-      }
-      // reject empty / non-numeric / out-of-range prefixes instead of treating them as /0
-      const maxPrefix = addrVersion === 6 ? 128 : 32;
-      if (!CIDR_PREFIX_RE.test(prefix) || Number(prefix) > maxPrefix) continue;
-      list.addSubnet(addr, Number(prefix), entryFamily);
+      // ignore invalid entries stored before they were validated, instead of treating them as /0
+      const cidr = parseCidr(entry);
+      if (!cidr) continue;
+      const list = cidr.family === 'ipv6' ? ipv6List : ipv4List;
+      list.addSubnet(cidr.address, cidr.prefix, cidr.family);
     }
     if (ipVersion === 4) {
       return ipv4List.check(clientIp, 'ipv4');

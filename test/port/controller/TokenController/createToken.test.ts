@@ -298,6 +298,34 @@ describe('cidr_whitelist enforcement', () => {
       .set('authorization', `Bearer ${token}`)
       .set('x-forwarded-for', '10.1.2.3')
       .expect(200);
+
+    // one trusted proxy appends the real client ip, so an address the client put first is ignored
+    mock(app.config, 'maxIpsCount', 1);
+    await app
+      .httpRequest()
+      .get('/-/whoami')
+      .set('authorization', `Bearer ${token}`)
+      .set('x-forwarded-for', '10.1.2.3, 192.0.2.1')
+      .expect(403);
+    await app
+      .httpRequest()
+      .get('/-/whoami')
+      .set('authorization', `Bearer ${token}`)
+      .set('x-forwarded-for', '192.0.2.1, 10.1.2.3')
+      .expect(200);
+  });
+
+  it('should 422 when cidr_whitelist has an invalid entry', async () => {
+    const user = await TestUtil.createUser({ name: 'cidr-invalid-user' });
+    for (const entry of ['10.0.0.*', '10.0.0.0/33', '10.0.0.0/', 'example.com']) {
+      const res = await app
+        .httpRequest()
+        .post('/-/npm/v1/tokens')
+        .set('authorization', user.authorization)
+        .send({ password: user.password, cidr_whitelist: ['127.0.0.1', entry] })
+        .expect(422);
+      assert.match(res.body.error, /INVALID_PARAM/);
+    }
   });
 
   it('should allow when cidr_whitelist is empty', async () => {

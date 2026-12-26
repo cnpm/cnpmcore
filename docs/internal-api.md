@@ -308,7 +308,12 @@ Required. Must provide current password.
 | `password`       | string  | Yes      | Current user password (8-100 chars) |
 | `readonly`       | boolean | No       | Create read-only token              |
 | `automation`     | boolean | No       | Mark token for automation use       |
-| `cidr_whitelist` | array   | No       | IP address restrictions (max 10)    |
+| `cidr_whitelist` | array   | No       | IPs or CIDR ranges allowed to use the token (max 10) |
+
+The registry checks `cidr_whitelist` on every request that uses the token and answers `403` for other addresses.
+IPv4 entries only match IPv4 clients, and IPv6 entries only match IPv6 clients.
+Behind a reverse proxy, set `CNPMCORE_EGG_PROXY=true` and set `CNPMCORE_EGG_MAX_IPS_COUNT` to the number of trusted
+proxies. Otherwise the registry sees the address of the proxy, or an address that the client can forge.
 
 #### Example Request
 

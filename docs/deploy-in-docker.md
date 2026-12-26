@@ -87,6 +87,17 @@ CNPMCORE_CONFIG_SOURCE_REGISTRY=https://registry.npmmirror.com
 CNPMCORE_CONFIG_SOURCE_REGISTRY_IS_CNPM=true
 ```
 
+### 反向代理
+
+部署在 Nginx、SLB 等反向代理后面时，需要开启 `CNPMCORE_EGG_PROXY` 才能从 `X-Forwarded-For` 获取客户端真实 IP，
+token 的 `cidr_whitelist` 依赖这个 IP。`CNPMCORE_EGG_MAX_IPS_COUNT` 必须等于可信代理的层数，
+保持默认值 0 会使用请求头里的第一个 IP，而这个 IP 可以被客户端伪造。
+
+```bash
+CNPMCORE_EGG_PROXY=true
+CNPMCORE_EGG_MAX_IPS_COUNT=1
+```
+
 ### 时区
 
 时区可以通过环境变量`TZ`来设置，可以使用地区标识符如`Asia/Shanghai`，也可以使用时区标识符如`Etc/GMT-8`（东八区）、`Etc/GMT+8`（西八区），具体TZ列表见[List](https://en.wikipedia.org/wiki/List_of_tz_database_time_zones#List)。
