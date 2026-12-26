@@ -1,5 +1,9 @@
 # Changelog
 
+## <small>4.37.17 (2026-12-26)</small>
+
+* fix: require admin for search index sync endpoint (#1180) ([2c03781](https://github.com/cnpm/cnpmcore/commit/2c03781)), closes [#1180](https://github.com/cnpm/cnpmcore/issues/1180)
+
 ## <small>4.37.16 (2026-12-26)</small>
 
 * fix: validate webhook endpoints and mask hook secrets (#1179) ([c78f164](https://github.com/cnpm/cnpmcore/commit/c78f164)), closes [#1179](https://github.com/cnpm/cnpmcore/issues/1179)
