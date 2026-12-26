@@ -1,5 +1,9 @@
 # Changelog
 
+## <small>4.37.16 (2026-12-26)</small>
+
+* fix: validate webhook endpoints and mask hook secrets (#1179) ([c78f164](https://github.com/cnpm/cnpmcore/commit/c78f164)), closes [#1179](https://github.com/cnpm/cnpmcore/issues/1179)
+
 ## <small>4.37.15 (2026-12-26)</small>
 
 * fix: restrict team package listing to members and admins (#1175) ([98e1a78](https://github.com/cnpm/cnpmcore/commit/98e1a78)), closes [#1175](https://github.com/cnpm/cnpmcore/issues/1175)
