@@ -21,14 +21,6 @@ export class ShowPackageController extends AbstractController {
   @Inject()
   private bugVersionService: BugVersionService;
 
-  private setCacheHeaders(ctx: Context, isTeamBound: boolean) {
-    if (isTeamBound) {
-      ctx.set('cache-control', 'private, no-store');
-    } else {
-      this.setCDNHeaders(ctx);
-    }
-  }
-
   @HTTPMethod({
     // GET /:fullname
     // https://www.npmjs.com/package/path-to-regexp#custom-matching-parameters
@@ -52,7 +44,7 @@ export class ShowPackageController extends AbstractController {
         }
         if (requestEtag === cacheEtag) {
           // make sure CDN cache header set here
-          this.setCacheHeaders(ctx, isTeamBound);
+          this.setPackageCacheHeaders(ctx, isTeamBound);
           // match etag, set status 304
           ctx.status = 304;
           return;
@@ -62,7 +54,7 @@ export class ShowPackageController extends AbstractController {
         if (cacheBytes && cacheBytes.length > 0) {
           ctx.set('etag', `W/${cacheEtag}`);
           ctx.type = 'json';
-          this.setCacheHeaders(ctx, isTeamBound);
+          this.setPackageCacheHeaders(ctx, isTeamBound);
           return cacheBytes;
         }
       }
@@ -84,7 +76,7 @@ export class ShowPackageController extends AbstractController {
       throw this.createPackageNotFoundErrorWithRedirect(fullname, undefined, allowSync);
     }
     if (blockReason) {
-      this.setCacheHeaders(ctx, isTeamBound);
+      this.setPackageCacheHeaders(ctx, isTeamBound);
       throw this.createPackageBlockError(blockReason, fullname);
     }
 
@@ -101,7 +93,7 @@ export class ShowPackageController extends AbstractController {
     // should set weak etag avoid nginx remove it
     ctx.set('etag', `W/${etag}`);
     ctx.type = 'json';
-    this.setCacheHeaders(ctx, isTeamBound);
+    this.setPackageCacheHeaders(ctx, isTeamBound);
     return cacheBytes;
   }
 
