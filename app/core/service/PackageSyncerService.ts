@@ -262,14 +262,17 @@ export class PackageSyncerService extends AbstractService {
   }
 
   // rev of the manifest that was used last, or 0 when that was not lately
-  private async getLastManifestRev(fullname: string, registry: Registry) {
-    return Number(await this.cacheAdapter.get(this.getManifestRevKey(fullname, registry)));
+  // blocked: the registry returned 451 since
+  private async getLastManifest(fullname: string, registry: Registry): Promise<{ rev: number; blocked: boolean }> {
+    const value = await this.cacheAdapter.get(this.getManifestRevKey(fullname, registry));
+    return value ? JSON.parse(value) : { rev: 0, blocked: false };
   }
 
-  private async saveManifestRev(fullname: string, registry: Registry, rev: number) {
+  private async saveManifestRev(fullname: string, registry: Registry, rev: number, blocked = false) {
     // the retry of an older change can come after a newer change
-    if (!(rev >= (await this.getLastManifestRev(fullname, registry)))) return;
-    await this.cacheAdapter.set(this.getManifestRevKey(fullname, registry), `${rev}`, MANIFEST_REV_MAX_AGE);
+    if (!(rev >= (await this.getLastManifest(fullname, registry)).rev)) return;
+    const value = JSON.stringify({ rev, blocked });
+    await this.cacheAdapter.set(this.getManifestRevKey(fullname, registry), value, MANIFEST_REV_MAX_AGE);
   }
 
   public async findTask(taskId: string) {
@@ -790,17 +793,22 @@ data sample: ${remoteData.subarray(0, 200).toString()}`;
     }
 
     // the registry has not caught up with its changes stream yet, sync again later
-    const { upstreamRev, upstreamDeleted, upstreamNotFoundCheck } = task.data as SyncPackageTaskOptions;
+    const { upstreamRev, upstreamRevRetries, upstreamDeleted, upstreamNotFoundCheck } =
+      task.data as SyncPackageTaskOptions;
     let manifestRev = getRevNumber(getManifestValue(remoteData, ['_rev']));
     if (!manifestRev && upstreamRev && getManifestValue(remoteData, ['time', 'unpublished'])) {
       // the document of an unpublished package can be without _rev
       manifestRev = getRevNumber(upstreamRev);
     }
     // another task may have read a newer manifest already
-    const lastManifestRev = await this.getLastManifestRev(fullname, registry);
-    const isOlderThanLast = manifestRev < lastManifestRev;
+    const { rev: lastManifestRev, blocked } = await this.getLastManifest(fullname, registry);
+    // the retry of an older change must not bring back a package that the registry blocked since
+    const isBlocked = blocked && manifestRev === lastManifestRev && !!(upstreamRevRetries || upstreamNotFoundCheck);
+    const isOlderThanLast = isBlocked || manifestRev < lastManifestRev;
     if (isOlderThanLast || manifestRev < getRevNumber(upstreamRev)) {
-      const reason = `Upstream has not reached rev ${isOlderThanLast ? lastManifestRev : upstreamRev}`;
+      const reason = isBlocked
+        ? `Upstream has blocked rev ${lastManifestRev}`
+        : `Upstream has not reached rev ${isOlderThanLast ? lastManifestRev : upstreamRev}`;
       const delay = await this._retryStaleTaskLater(task, reason, logs);
       if (delay || isOlderThanLast) {
         // an old manifest can remove a new version or bring back a removed one, so only use it after the last retry,
@@ -868,7 +876,8 @@ data sample: ${remoteData.subarray(0, 200).toString()}`;
     }
     // deleted or blocked
     if (status === 451) {
-      await this.saveManifestRev(fullname, registry, getRevNumber(upstreamRev));
+      const blockedRev = Math.max(getRevNumber(upstreamRev) || 0, lastManifestRev);
+      await this.saveManifestRev(fullname, registry, blockedRev, true);
       await this.syncDeletePkg({ task, pkg, logs, logUrl, url: remoteUrl, data: remoteData });
       return;
     }

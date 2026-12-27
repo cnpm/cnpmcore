@@ -815,6 +815,39 @@ describe('test/core/service/PackageSyncerService/executeTask.test.ts', () => {
           assert.equal(task.error, `Upstream has not reached rev ${rev(9)}`);
         });
 
+        it(`should not bring a blocked package back with an older change (packument: ${usePackument})`, async () => {
+          await syncPackage();
+          const retry = { registryId, upstreamRev: rev(1), upstreamRevRetries: 1, upstreamHost: registryHost };
+          for (const options of [retry, { registryId, upstreamNotFoundCheck: 1 }]) {
+            await packageSyncerService.createTask(name);
+            await syncStatus(451);
+            assert.deepEqual(await getVersions(), []);
+            // the old manifest is still served
+            await packageSyncerService.createTask(name, options);
+            const { task } = await syncManifest(rev(2));
+            assert.equal(task.state, TaskState.Fail);
+            assert.equal(task.error, 'Upstream has blocked rev 2');
+            assert.deepEqual(await getVersions(), []);
+          }
+
+          // a sync that is not a retry ends the block
+          for (const options of [{ registryId }, retry]) {
+            await packageSyncerService.createTask(name, options);
+            const { task } = await syncManifest(rev(2));
+            assert.equal(task.state, TaskState.Success);
+            assert.deepEqual(await getVersions(), ['0.0.0']);
+          }
+
+          // and a newer manifest does too
+          await packageSyncerService.createTask(name);
+          await syncStatus(451);
+          assert.deepEqual(await getVersions(), []);
+          await packageSyncerService.createTask(name, { ...retry, upstreamRev: rev(3) });
+          const { task } = await syncManifest(rev(3));
+          assert.equal(task.state, TaskState.Success);
+          assert.deepEqual(await getVersions(), ['0.0.0']);
+        });
+
         it(`should sync a change again soon when the next check is hours away (packument: ${usePackument})`, async () => {
           await syncPackage();
           await packageSyncerService.createTask(name);

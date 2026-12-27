@@ -231,6 +231,41 @@ describe('test/core/service/ChangesStreamService.test.ts', () => {
       ]);
     });
 
+    it('should sync a change again when it was merged into a task of the old host of the registry', async () => {
+      const retries: unknown[] = [];
+      mock(PackageSyncerService.prototype, 'retryStalePackageLater', async (...args: unknown[]) => {
+        retries.push(args);
+      });
+      const packageSyncerService = await app.getEggObject(PackageSyncerService);
+      const upstreamRev = '1-a';
+      for (const [name, upstreamHost] of [
+        ['foo', 'https://registry.example.com'],
+        ['bar', 'https://registry.npmjs.org'],
+      ]) {
+        await packageSyncerService.createTask(name, { upstreamRev, upstreamHost });
+      }
+      app.mockHttpclient(/https:\/\/replicate\.npmjs\.com/, {
+        data: {
+          results: [
+            { seq: 2, id: 'foo', changes: [{ rev: upstreamRev }] },
+            { seq: 3, id: 'bar', changes: [{ rev: upstreamRev }] },
+          ],
+        },
+      });
+      await changesStreamService.executeSync('1', task);
+      assert.deepEqual(retries, [
+        [
+          'foo',
+          {
+            registryId: task.data.registryId,
+            upstreamRev,
+            upstreamDeleted: undefined,
+            upstreamHost: 'https://registry.npmjs.org',
+          },
+        ],
+      ]);
+    });
+
     it('should read a change again when its retry can not be scheduled', async () => {
       app.mockHttpclient(/https:\/\/replicate\.npmjs\.com/, {
         data: {
@@ -428,27 +463,33 @@ describe('test/core/service/ChangesStreamService.test.ts', () => {
       assert.equal(await retryAfter(60 * minute), 0);
     });
 
-    it('should wait once more when another process creates a task at the same time', async () => {
-      await packageSyncerService.createTask('banana');
-      await retryLater('banana');
-      const waitingTask = await taskRepository.findTaskByTargetName('banana', TaskType.SyncPackage);
-      let calls = 0;
-      mock(TaskRepository.prototype, 'findTaskByTargetName', async () => {
-        calls++;
-        return calls === 1 ? null : waitingTask;
-      });
-      assert.equal(await retryAfter(2 * minute), 1);
-      await mock.restore();
-      const earlierTask = await packageSyncerService.findExecuteTask();
-      assert.ok(earlierTask);
-      assert.equal((earlierTask.data as SyncPackageTaskOptions).upstreamRev, undefined);
-      await taskService.finishTask(earlierTask, TaskState.Success, '');
+    for (const options of [
+      {},
+      { upstreamRev: '2-abc', upstreamRevRetries: 1, upstreamHost: 'https://registry.example.com' },
+    ]) {
+      it(`should wait once more when another process creates a task at the same time (${JSON.stringify(options)})`, async () => {
+        await packageSyncerService.createTask('banana', options);
+        await retryLater('banana');
+        const waitingTask = await taskRepository.findTaskByTargetName('banana', TaskType.SyncPackage);
+        let calls = 0;
+        mock(TaskRepository.prototype, 'findTaskByTargetName', async () => {
+          calls++;
+          return calls === 1 ? null : waitingTask;
+        });
+        assert.equal(await retryAfter(2 * minute), 1);
+        await mock.restore();
+        const earlierTask = await packageSyncerService.findExecuteTask();
+        assert.ok(earlierTask);
+        assert.equal((earlierTask.data as SyncPackageTaskOptions).upstreamHost, options.upstreamHost);
+        await taskService.finishTask(earlierTask, TaskState.Success, '');
 
-      assert.equal(await retryAfter(4 * minute), 1);
-      const syncTask = await packageSyncerService.findExecuteTask();
-      assert.ok(syncTask);
-      assert.equal((syncTask.data as SyncPackageTaskOptions).upstreamRev, '2-abc');
-    });
+        assert.equal(await retryAfter(4 * minute), 1);
+        const syncTask = await packageSyncerService.findExecuteTask();
+        assert.ok(syncTask);
+        assert.equal((syncTask.data as SyncPackageTaskOptions).upstreamRev, '2-abc');
+        assert.equal((syncTask.data as SyncPackageTaskOptions).upstreamHost, undefined);
+      });
+    }
   });
 
   describe('suspendSync()', () => {

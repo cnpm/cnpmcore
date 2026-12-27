@@ -256,7 +256,8 @@ export class ChangesStreamService extends AbstractService {
         }
         // the change was merged into an earlier task, which may read the document before the change is visible.
         // An error stops the stream here, so it reads this change again.
-        if (rev && (syncTask.data as SyncPackageTaskOptions).upstreamRev !== rev) {
+        const { upstreamRev, upstreamHost } = syncTask.data as SyncPackageTaskOptions;
+        if (rev && (upstreamRev !== rev || upstreamHost !== registry.host)) {
           await this.packageSyncerService.retryStalePackageLater(fullname, {
             registryId: registry.registryId,
             upstreamRev: rev,
@@ -293,7 +294,7 @@ export class ChangesStreamService extends AbstractService {
     const items = await this.delayQueueAdapter.findDue<StalePackageItem>(STALE_PACKAGE_QUEUE);
     for (const item of items) {
       const { fullname, ...options } = item;
-      const { registryId, upstreamRev, upstreamRevRetries, upstreamNotFoundCheck } = options;
+      const { registryId, upstreamRev, upstreamRevRetries, upstreamHost, upstreamNotFoundCheck } = options;
       const tips = upstreamNotFoundCheck
         ? `Sync cause by missing upstream package, check: ${upstreamNotFoundCheck}`
         : `Sync cause by stale upstream package, expected rev: ${upstreamRev}, retry: ${upstreamRevRetries}`;
@@ -321,6 +322,7 @@ export class ChangesStreamService extends AbstractService {
           merged =
             data.upstreamRev !== upstreamRev ||
             data.upstreamRevRetries !== upstreamRevRetries ||
+            data.upstreamHost !== upstreamHost ||
             data.upstreamNotFoundCheck !== upstreamNotFoundCheck;
         }
         if (merged) {
