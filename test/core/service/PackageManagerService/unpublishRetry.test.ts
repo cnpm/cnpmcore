@@ -15,7 +15,7 @@ import { DistRepository } from '../../../../app/repository/DistRepository.ts';
 import { Change } from '../../../../app/repository/model/Change.ts';
 import { Task } from '../../../../app/repository/model/Task.ts';
 import { PackageRepository } from '../../../../app/repository/PackageRepository.ts';
-import { TestUtil } from '../../../../test/TestUtil.ts';
+import { type TestUser, TestUtil } from '../../../../test/TestUtil.ts';
 
 describe('test/core/service/PackageManagerService/unpublishRetry.test.ts', () => {
   const targetName = '@cnpm/unpublish-retry';
@@ -23,6 +23,7 @@ describe('test/core/service/PackageManagerService/unpublishRetry.test.ts', () =>
   let dists: DistRepository;
   let manager: PackageManagerService;
   let tasks: TaskService;
+  let publisher: TestUser;
   let events: Promise<unknown>[];
   let searchRemovals: string[];
 
@@ -39,7 +40,11 @@ describe('test/core/service/PackageManagerService/unpublishRetry.test.ts', () =>
     tasks = await app.getEggObject(TaskService);
     const waiter = await app.getEventWaiter();
     const added = waiter.await(PACKAGE_VERSION_ADDED);
-    await TestUtil.createPackage({ name: targetName, version: '1.1.0', description: 'A test module' });
+    ({ user: publisher } = await TestUtil.createPackage({
+      name: targetName,
+      version: '1.1.0',
+      description: 'A test module',
+    }));
     await added;
 
     // Wait for each actual event to finish before counting changes and webhook tasks.
@@ -175,6 +180,42 @@ describe('test/core/service/PackageManagerService/unpublishRetry.test.ts', () =>
       assert.equal(bytes, undefined);
     });
   }
+
+  it('notifies again after an old marker and a replacement that never arrived', async () => {
+    const nfs = await app.getEggObject(NFSAdapter);
+    const remove = nfs.remove.bind(nfs);
+    let failOnce = true;
+    mock(nfs, 'remove', async (key: string) => {
+      if (failOnce && key.startsWith('/pending-unpublishes/')) {
+        failOnce = false;
+        throw new Error('marker deletion failed');
+      }
+      await remove(key);
+    });
+    await manager.unpublishPackage(await reload());
+    await assertNotifications(1);
+    assert.equal(failOnce, false);
+
+    mock(app.config.cnpmcore, 'hookEnable', false);
+    const added = (await app.getEventWaiter()).await(PACKAGE_VERSION_ADDED);
+    await app
+      .httpRequest()
+      .put(`/${targetName}`)
+      .set('authorization', publisher.authorization)
+      .set('user-agent', publisher.ua)
+      .send(await TestUtil.getFullPackage({ name: targetName, version: '1.1.0' }))
+      .expect(201);
+    await added;
+    mock(app.config.cnpmcore, 'hookEnable', true);
+    const pkg = await reload();
+    const version = await packages.findPackageVersion(pkg.packageId, '1.1.0');
+    assert.ok(version);
+    // forceSyncHistory removes the version, but cannot publish it again.
+    await manager.removePackageVersion(pkg, version, true, true);
+    await assertNotifications(1);
+    await manager.unpublishPackage(await reload());
+    await assertNotifications(2);
+  });
 
   it('rolls back the change if the webhook task cannot be saved', async () => {
     const create = Task.create.bind(Task);

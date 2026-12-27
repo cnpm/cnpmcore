@@ -1087,6 +1087,8 @@ export class PackageManagerService extends AbstractService {
   // mark the package as unpublished: a downstream registry that syncs it now would remove it, and
   // a later unpublish would look completed if the replacement fails.
   private async _removeLastVersionForReplacement(pkg: Package, pkgVersion: PackageVersion) {
+    // A marker left over from an earlier unpublish must not pass for the next one.
+    await this.distRepository.destroyDist(pendingUnpublish(pkg));
     await this._removePackageVersionAndDist(pkg, pkgVersion.version, pkgVersion);
     await this._saveEmptyManifests(pkg, { created: pkg.createdAt, modified: pkg.updatedAt }, { force: true });
     await this.cacheService.removeCache(pkg.fullname);
