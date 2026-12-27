@@ -14,6 +14,14 @@ describe('test/port/controller/UserController/whoami.test.ts', () => {
       assert.deepStrictEqual(res.body, { username: name });
     });
 
+    it('should 200 when the token prefix contains a hyphen', async () => {
+      mock(app.config.cnpmcore, 'name', 'local-demo');
+      const { authorization, name, token } = await TestUtil.createUser();
+      assert.match(token, /^local-demo_/);
+      const res = await app.httpRequest().get('/-/whoami').set('authorization', authorization).expect(200);
+      assert.deepStrictEqual(res.body, { username: name });
+    });
+
     it('should unauthorized', async () => {
       let res = await app.httpRequest().get('/-/whoami').expect(401);
       assert.equal(res.body.error, '[UNAUTHORIZED] Login first');

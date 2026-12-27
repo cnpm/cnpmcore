@@ -1,3 +1,9 @@
+codecov:
+  notify:
+    # three jobs of a pull request upload coverage: two on MySQL, one on PostgreSQL
+    after_n_builds: 3
+comment:
+  after_n_builds: 3
 coverage:
   status:
     project:

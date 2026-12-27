@@ -18,7 +18,7 @@ type HttpMethod = HttpClientRequestOptions['method'];
 
 const INSTANCE_NAME = 'npmRegistry';
 
-export type RegistryResponse<T = any> = { method: HttpMethod } & HttpClientResponse<T>;
+export type RegistryResponse<T = unknown> = { method: HttpMethod } & HttpClientResponse<T>;
 
 @ContextProto({
   name: INSTANCE_NAME,
@@ -90,11 +90,11 @@ export class NPMRegistry {
   public async createSyncTask(
     fullname: string,
     optionalConfig?: { remoteAuthToken?: string; specificVersions?: string[] },
-  ): Promise<RegistryResponse> {
+  ): Promise<RegistryResponse<{ ok: boolean; logId?: string }>> {
     const authorization = this.genAuthorizationHeader(optionalConfig?.remoteAuthToken);
     if (optionalConfig?.specificVersions) {
       const url = `${this.registry}/-/package/${encodeURIComponent(fullname)}/syncs`;
-      const response = await this.requestJSON(
+      const response = await this.requestJSON<{ ok: boolean; id?: string }>(
         'PUT',
         url,
         { skipDependencies: true, specificVersions: JSON.stringify(optionalConfig.specificVersions) },
@@ -103,10 +103,6 @@ export class NPMRegistry {
       return { ...response, data: { ...response.data, logId: response.data.id } };
     }
     const url = `${this.registry}/${encodeURIComponent(fullname)}/sync?sync_upstream=true&nodeps=true`;
-    // {
-    //   ok: true,
-    //   logId: logId
-    // };
     return await this.requestJSON('PUT', url, undefined, { authorization });
   }
 
@@ -130,18 +126,18 @@ export class NPMRegistry {
     start: string,
     end: string,
     optionalConfig?: { remoteAuthToken?: string },
-  ): Promise<RegistryResponse> {
+  ): Promise<RegistryResponse<{ downloads?: { day: string; downloads: number }[] }>> {
     const authorization = this.genAuthorizationHeader(optionalConfig?.remoteAuthToken);
     const url = `${registry}/downloads/range/${start}:${end}/${encodeURIComponent(fullname)}`;
     return await this.requestJSON('GET', url, undefined, { authorization });
   }
 
-  private async requestJSON(
+  private async requestJSON<T>(
     method: HttpMethod,
     url: string,
     params?: object,
     options?: object,
-  ): Promise<RegistryResponse> {
+  ): Promise<RegistryResponse<T>> {
     return await this.request(method, url, params, {
       ...options,
       dataType: 'json',
@@ -160,8 +156,13 @@ export class NPMRegistry {
     });
   }
 
-  private async request(method: HttpMethod, url: string, params?: object, options?: object): Promise<RegistryResponse> {
-    const res = (await this.httpClient.request(url, {
+  private async request<T>(
+    method: HttpMethod,
+    url: string,
+    params?: object,
+    options?: object,
+  ): Promise<RegistryResponse<T>> {
+    const res = await this.httpClient.request<T>(url, {
       method,
       data: params,
       timing: true,
@@ -170,7 +171,7 @@ export class NPMRegistry {
       followRedirect: true,
       gzip: true,
       ...options,
-    })) as HttpClientResponse;
+    });
     this.logger.info('[NPMRegistry:request] %s %s, status: %s', method, url, res.status);
     return {
       method,

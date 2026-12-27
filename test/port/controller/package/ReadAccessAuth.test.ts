@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict';
 
-import { app } from '@eggjs/mock/bootstrap';
+import { app, mock } from '@eggjs/mock/bootstrap';
 
-import { DEVELOPERS_TEAM } from '../../../../app/common/constants.ts';
+import { DEVELOPERS_TEAM, SyncMode } from '../../../../app/common/constants.ts';
 import { Package as PackageEntity } from '../../../../app/core/entity/Package.ts';
 import { TeamMember } from '../../../../app/core/entity/TeamMember.ts';
 import { TeamPackage } from '../../../../app/core/entity/TeamPackage.ts';
@@ -11,7 +11,11 @@ import { OrgRepository } from '../../../../app/repository/OrgRepository.ts';
 import { PackageRepository } from '../../../../app/repository/PackageRepository.ts';
 import { TeamRepository } from '../../../../app/repository/TeamRepository.ts';
 import { UserRepository } from '../../../../app/repository/UserRepository.ts';
+import { DATABASE_TYPE, database } from '../../../../config/database.ts';
 import { TestUtil } from '../../../TestUtil.ts';
+
+// Remote NFS clients (OSS, S3) expose url(), so a tarball download is a redirect instead of a stream.
+const nfsClientHasUrl = ['oss', 's3'].includes(process.env.CNPMCORE_NFS_TYPE ?? '');
 
 describe('test/port/controller/package/ReadAccessAuth.test.ts', () => {
   let adminUser: any;
@@ -85,13 +89,7 @@ describe('test/port/controller/package/ReadAccessAuth.test.ts', () => {
       assert(team);
 
       // Create package and bind to team
-      const pkgEntity = PackageEntity.create({
-        scope: '@cnpm',
-        name: 'private-pkg',
-        isPrivate: true,
-        description: 'test package with team binding',
-      });
-      await packageRepository.savePackage(pkgEntity);
+      await TestUtil.createPackage({ name: '@cnpm/private-pkg', version: '1.0.0' });
       const pkg = await packageRepository.findPackage('@cnpm', 'private-pkg');
       assert(pkg);
       await teamRepository.addPackage(
@@ -112,6 +110,81 @@ describe('test/port/controller/package/ReadAccessAuth.test.ts', () => {
         }),
       );
     });
+
+    const readPaths = ['', '/1.0.0', '/-/private-pkg-1.0.0.tgz', '/1.0.0/files?meta', '/1.0.0/files/package.json'];
+
+    for (const suffix of readPaths) {
+      it(`should enforce team access after scope configuration changes (${suffix || 'manifest'})`, async () => {
+        mock(app.config.cnpmcore, 'allowScopes', []);
+        mock(app.config.cnpmcore, 'enableUnpkg', true);
+        const url = `/@cnpm/private-pkg${suffix}`;
+        await app.httpRequest().get(url).expect(401);
+        await app.httpRequest().get(url).set('authorization', normalUser.authorization).expect(403);
+      });
+    }
+
+    for (const suffix of [...readPaths, '/latest', '/latest/files/package.json', '/1.0.0/files/']) {
+      const isRedirect = suffix === '/latest/files/package.json' || (nfsClientHasUrl && suffix.endsWith('.tgz'));
+      it(`should not let a shared cache store the response (${suffix || 'manifest'})`, async () => {
+        mock(app.config.cnpmcore, 'enableCDN', true);
+        mock(app.config.cnpmcore, 'enableUnpkg', true);
+        const res = await app
+          .httpRequest()
+          .get(`/@cnpm/private-pkg${suffix}`)
+          .set('authorization', teamMember.authorization)
+          .expect(isRedirect ? 302 : 200);
+        assert.equal(res.headers['cache-control'], 'private, no-store');
+      });
+    }
+
+    it('should not let a shared cache store a tarball proxied from upstream', async () => {
+      mock(app.config.cnpmcore, 'syncMode', SyncMode.proxy);
+      mock(app.config.cnpmcore, 'redirectNotFound', false);
+      app.mockHttpclient('https://registry.npmjs.org/@cnpm/private-pkg/-/private-pkg-2.0.0.tgz', 'GET', {
+        data: await TestUtil.readFixturesFile('registry.npmjs.org/foobar/-/foobar-1.0.0.tgz'),
+        headers: { 'cache-control': 'public, max-age=31557600' },
+        persist: false,
+      });
+      const res = await app
+        .httpRequest()
+        .get('/@cnpm/private-pkg/-/private-pkg-2.0.0.tgz')
+        .set('authorization', teamMember.authorization)
+        .expect(200);
+      assert.equal(res.headers['cache-control'], 'private, no-store');
+    });
+
+    // These spellings resolve to the same package under the shipped MySQL scope collation.
+    const mysqlIt = database.type === DATABASE_TYPE.MySQL ? it : it.skip;
+    for (const alias of ['@CNPM', '@CnPm', '@cnpm%20', '@c%C3%B1pm']) {
+      // Version/file routes reject whitespace and accents during spec validation.
+      const paths = alias.includes('%') ? ['', '/-/private-pkg-1.0.0.tgz'] : readPaths;
+      for (const suffix of paths) {
+        mysqlIt(`should deny unauthorized database-equivalent scope ${alias}${suffix}`, async () => {
+          mock(app.config.cnpmcore, 'enableUnpkg', true);
+          const url = `/${alias}/private-pkg${suffix}`;
+          await app.httpRequest().get(url).expect(401);
+          await app.httpRequest().get(url).set('authorization', normalUser.authorization).expect(403);
+        });
+      }
+    }
+
+    mysqlIt(
+      'should authorize a team member using a database-equivalent scope before serving cached manifests',
+      async () => {
+        for (const scope of ['@cnpm', '@CNPM']) {
+          for (let attempt = 0; attempt < 2; attempt++) {
+            const res = await app
+              .httpRequest()
+              .get(`/${scope}/private-pkg`)
+              .set('authorization', teamMember.authorization)
+              .expect(200);
+            assert.equal(res.body.name, '@cnpm/private-pkg');
+            assert.equal(res.headers['cache-control'], 'private, no-store');
+          }
+          await app.httpRequest().get(`/${scope}/private-pkg`).expect(401);
+        }
+      },
+    );
 
     it('should 401 without login (GET /:fullname)', async () => {
       const res = await app.httpRequest().get('/@cnpm/private-pkg').set('Accept', 'application/json');

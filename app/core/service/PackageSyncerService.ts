@@ -213,7 +213,7 @@ export class PackageSyncerService extends AbstractService {
     const fullname = task.targetName;
     const remoteAuthToken = await this.registryManagerService.getAuthTokenByRegistryHost(registry);
     let logs: string[] = [];
-    let logId = '';
+    let logId: string | undefined = '';
     logs.push(`[${isoNow()}][UP] 🚧🚧🚧🚧🚧 Waiting sync "${fullname}" task on ${registry} 🚧🚧🚧🚧🚧`);
     const failEnd = `❌❌❌❌❌ Sync ${registry}/${fullname} 🚮 give up 🚮 ❌❌❌❌❌`;
     try {
@@ -293,7 +293,17 @@ export class PackageSyncerService extends AbstractService {
     await this.taskService.appendTaskLog(task, logs.join('\n'));
   }
 
-  private isRemovedInRemote(maintainers?: AuthorType[], time?: Record<string, string>, versions?: Record<string, any>) {
+  private isRemovedInRemote(
+    maintainers?: AuthorType[],
+    time?: Record<string, string>,
+    versions?: PackageManifestType['versions'],
+  ) {
+    // an unpublished package can still have maintainers, e.g. https://registry.npmjs.org/godxxx
+    const hasVersions = !!versions && Object.keys(versions).length > 0;
+    if (time?.unpublished && !hasVersions) {
+      return true;
+    }
+
     if (maintainers && maintainers.length > 0) {
       return false;
     }
@@ -343,7 +353,7 @@ export class PackageSyncerService extends AbstractService {
     //   "_attachments": {}
     // }
     let isSecurityHolder = true;
-    for (const versionInfo of Object.entries<{ _npmUser?: { name: string } }>(versions)) {
+    for (const versionInfo of Object.entries(versions)) {
       const [v, info] = versionInfo;
       // >=0.0.1-security <0.0.2-0
       const isSecurityVersion = semver.satisfies(v, '^0.0.1-security');
@@ -398,10 +408,14 @@ export class PackageSyncerService extends AbstractService {
       logs.push(`[${isoNow()}] 🟢 Block the package since config.syncDeleteMode = block`);
     } else if (syncDeleteMode === SyncDeleteMode.delete) {
       // delete package
-      await this.packageManagerService.unpublishPackage(pkg);
-      logs.push(`[${isoNow()}] 🟢 Delete the package since config.syncDeleteMode = delete`);
+      const removed = await this.packageManagerService.unpublishPackage(pkg);
+      logs.push(
+        `[${isoNow()}] 🟢 Delete the package since config.syncDeleteMode = delete, removed ${removed} versions`,
+      );
     }
 
+    // clear the error of an earlier attempt
+    task.error = '';
     // update log
     logs.push(`[${isoNow()}] 📝 Log URL: ${logUrl}`);
     logs.push(`[${isoNow()}] 🔗 ${url}`);
@@ -824,9 +838,13 @@ data sample: ${remoteData.subarray(0, 200).toString()}`;
       specificVersions.push(distTags.latest);
     }
     // Get the list of versions to sync this time
-    const versions = specificVersions
-      ? Object.values<PackageJSONType>(versionMap).filter((verItem) => specificVersions.includes(verItem.version))
-      : Object.values<PackageJSONType>(versionMap);
+    const versions = Object.values<PackageJSONType>(versionMap).filter((item) => {
+      if (typeof item?.version !== 'string' || !semver.valid(item.version)) {
+        logs.push(`[${isoNow()}] 🚧 Skip invalid upstream version`);
+        return false;
+      }
+      return !specificVersions || specificVersions.includes(item.version);
+    });
     // 全量同步时跳过排序
     const sortedAvailableVersions = specificVersions ? versions.map((item) => item.version).sort(semver.rcompare) : [];
     // 在strictSyncSpecivicVersion模式下（不同步latest）且所有传入的version均不可用
@@ -860,9 +878,7 @@ data sample: ${remoteData.subarray(0, 200).toString()}`;
     let syncIndex = 0;
     let largeVersionCount = 0;
     for (const item of versions) {
-      const version: string = item.version;
-      // Skip empty versions, handle abnormal data
-      if (!version) continue;
+      const version = item.version;
 
       // version block (incl. dependency-isolation buffer): skip re-syncing a blocked version so a
       // re-sync can't resurrect it into the manifest. removing the block (or buffer release) brings
@@ -1100,8 +1116,8 @@ data sample: ${remoteData.subarray(0, 200).toString()}`;
         }
       }
     }
-    // try to read package entity again after first sync
-    if (!pkg) {
+    // publish() saves a separate package entity. Reload it before the manifest refresh saves it again.
+    if (!pkg || updateVersions.length > 0) {
       pkg = await this.packageRepository.findPackage(scope, name);
     }
     if (!pkg || !pkg.id) {
@@ -1343,8 +1359,9 @@ data sample: ${remoteData.subarray(0, 200).toString()}`;
     //   { name: 'bar', email: 'bar.laster.11@gmail.com' }
     // ],
     let maintainers = (packument.maintainers ?? []) as AuthorType[];
-    // only maintainers is empty and package is unpublished, then delete the package
-    if (maintainers.length === 0 && packument.isUnpublished) {
+    // delete the package when it is unpublished and has no maintainers or no versions
+    // an unpublished package can still have maintainers, e.g. https://registry.npmjs.org/godxxx
+    if (packument.isUnpublished && (maintainers.length === 0 || packument.diff([]).addedVersions.length === 0)) {
       await this.syncDeletePkg({ task, pkg, logs, logUrl, url: remoteUrl, data: remoteData });
       return;
     }
@@ -1481,6 +1498,10 @@ ${diff.addedVersions.length} added, ${diff.removedVersions.length} removed, calc
     for (const [version, [offsetStart, offsetEnd]] of diff.addedVersions) {
       // @ts-expect-error JSON.parse accepts Buffer in Node.js, though TypeScript types don't reflect this
       const item: PackageJSONType = JSON.parse(remoteData.subarray(offsetStart, offsetEnd));
+      if (item?.version !== version || !semver.valid(version)) {
+        logs.push(`[${isoNow()}] 🚧 Skip invalid upstream version`);
+        continue;
+      }
       // New version found, start syncing
       syncIndex++;
       const description = item.description;
@@ -1635,8 +1656,8 @@ ${diff.addedVersions.length} added, ${diff.removedVersions.length} removed, calc
     }
     // #endregion
 
-    // try to read package entity again after new versions sync
-    if (!pkg) {
+    // publish() saves a separate package entity. Reload it before the manifest refresh saves it again.
+    if (!pkg || updateVersions.length > 0) {
       pkg = await this.packageRepository.findPackage(scope, name);
     }
     if (!pkg?.id) {

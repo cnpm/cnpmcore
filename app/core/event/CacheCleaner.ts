@@ -5,6 +5,7 @@ import {
   PACKAGE_BLOCKED,
   PACKAGE_MAINTAINER_CHANGED,
   PACKAGE_MAINTAINER_REMOVED,
+  PACKAGE_MANIFESTS_RESET,
   PACKAGE_META_CHANGED,
   PACKAGE_TAG_ADDED,
   PACKAGE_TAG_CHANGED,
@@ -96,6 +97,13 @@ export class PackageMaintainerRemovedCacheCleanEvent extends CacheCleanerEvent {
 
 @Event(PACKAGE_META_CHANGED)
 export class PackageMetaChangedCacheCleanEvent extends CacheCleanerEvent {
+  async handle(fullname: string) {
+    await this.removeCache(fullname);
+  }
+}
+
+@Event(PACKAGE_MANIFESTS_RESET)
+export class PackageManifestsResetCacheCleanEvent extends CacheCleanerEvent {
   async handle(fullname: string) {
     await this.removeCache(fullname);
   }

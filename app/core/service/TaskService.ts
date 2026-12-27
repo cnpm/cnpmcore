@@ -68,6 +68,10 @@ export class TaskService extends AbstractService {
       return existsTask;
     }
     await this.taskRepository.saveTask(task);
+    return await this.enqueueSavedTask(task);
+  }
+
+  public async enqueueSavedTask(task: Task) {
     await this.queueAdapter.push<string>(task.type, task.taskId);
     const queueLength = await this.getTaskQueueLength(task.type);
     this.logger.info(

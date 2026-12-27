@@ -1,26 +1,18 @@
 import assert from 'node:assert/strict';
-import { setTimeout } from 'node:timers/promises';
 
 import { app, mock } from '@eggjs/mock/bootstrap';
 
 import { TaskState } from '../../../../app/common/enum/Task.ts';
-import type { Task } from '../../../../app/core/entity/Task.ts';
 import { PackageSyncerService } from '../../../../app/core/service/PackageSyncerService.ts';
-import { TaskService } from '../../../../app/core/service/TaskService.ts';
-import { TaskRepository } from '../../../../app/repository/TaskRepository.ts';
 import { TestUtil } from '../../../../test/TestUtil.ts';
 
 describe('test/core/service/PackageSyncerService/createTask.test.ts', () => {
   const pkgName = '@cnpmcore/foo';
   const username = 'mock_username';
   let packageSyncerService: PackageSyncerService;
-  let taskRepository: TaskRepository;
-  let taskService: TaskService;
 
   beforeEach(async () => {
     packageSyncerService = await app.getEggObject(PackageSyncerService);
-    taskRepository = await app.getEggObject(TaskRepository);
-    taskService = await app.getEggObject(TaskService);
 
     await TestUtil.createPackage(
       {
@@ -68,21 +60,15 @@ describe('test/core/service/PackageSyncerService/createTask.test.ts', () => {
   });
 
   it('should merge task when processing', async () => {
-    mock(packageSyncerService, 'executeTask', async (task: Task) => {
-      task.state = TaskState.Processing;
-      await taskRepository.saveTask(task);
-      await setTimeout(2);
-      await taskService.finishTask(task, TaskState.Success);
-    });
     const task = await packageSyncerService.createTask(pkgName);
-    const res = await Promise.all([
-      packageSyncerService.executeTask(task),
-      (async () => {
-        await setTimeout(1);
-        return await packageSyncerService.createTask(pkgName);
-      })(),
-    ]);
-    assert.ok(res[1].taskId === task.taskId);
+    const running = await packageSyncerService.findExecuteTask();
+    assert.ok(running);
+    assert.equal(running.taskId, task.taskId);
+    assert.equal(running.state, TaskState.Processing);
+
+    const merged = await packageSyncerService.createTask(pkgName);
+    assert.equal(merged.taskId, task.taskId);
+    assert.equal(merged.state, TaskState.Processing);
   });
 
   it('should append specific version to waiting task.', async () => {
