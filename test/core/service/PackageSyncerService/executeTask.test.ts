@@ -12,13 +12,10 @@ import { getScopeAndName } from '../../../../app/common/PackageUtil.ts';
 import { PackageTag } from '../../../../app/core/entity/PackageTag.ts';
 import { PackageVersionManifest } from '../../../../app/core/entity/PackageVersionManifest.ts';
 import type { Registry } from '../../../../app/core/entity/Registry.ts';
-import {
-  type CreateHookTask,
-  type SyncPackageTaskOptions,
-  Task as TaskEntity,
-} from '../../../../app/core/entity/Task.ts';
+import { type CreateHookTask, Task as TaskEntity } from '../../../../app/core/entity/Task.ts';
 import { PACKAGE_UNPUBLISHED, PACKAGE_VERSION_ADDED } from '../../../../app/core/event/index.ts';
 import { CacheService } from '../../../../app/core/service/CacheService.ts';
+import { ChangesStreamService } from '../../../../app/core/service/ChangesStreamService.ts';
 import { PackageManagerService } from '../../../../app/core/service/PackageManagerService.ts';
 import { PackageSyncerService } from '../../../../app/core/service/PackageSyncerService.ts';
 import { PackageVersionFileService } from '../../../../app/core/service/PackageVersionFileService.ts';
@@ -534,6 +531,14 @@ describe('test/core/service/PackageSyncerService/executeTask.test.ts', () => {
       const name = 'cnpmcore-test-sync-deprecated';
       const minute = 60_000;
 
+      let changesStreamService: ChangesStreamService;
+      let registryId: string;
+
+      beforeEach(async () => {
+        changesStreamService = await app.getEggObject(ChangesStreamService);
+        ({ registryId } = await registryManagerService.ensureDefaultRegistry());
+      });
+
       const tarball = `https://registry.npmjs.org/${name}/-/${name}-0.0.0.tgz`;
 
       async function mockTarball() {
@@ -572,7 +577,7 @@ describe('test/core/service/PackageSyncerService/executeTask.test.ts', () => {
         const now = dateNow() + ms;
         Date.now = () => now;
         try {
-          return await packageSyncerService.retryStalePackages();
+          return await changesStreamService.retryStalePackages();
         } finally {
           Date.now = dateNow;
         }
@@ -584,7 +589,7 @@ describe('test/core/service/PackageSyncerService/executeTask.test.ts', () => {
             mock(app.config.cnpmcore.experimental, 'syncPackageWithPackument', usePackument);
             mock(app.config.cnpmcore, 'syncDeleteOnNotFound', syncDeleteOnNotFound);
             await mockTarball();
-            await packageSyncerService.createTask(name, { upstreamRev: '2-abc' });
+            await packageSyncerService.createTask(name, { registryId, upstreamRev: '2-abc' });
             let { task, log } = await syncManifest();
             assert.equal(task.state, TaskState.Fail);
             assert.match(log, /Upstream has not reached rev 2-abc, will sync again in 1 minutes/);
@@ -608,7 +613,7 @@ describe('test/core/service/PackageSyncerService/executeTask.test.ts', () => {
         it(`should sync again when the manifest is older than the change (packument: ${usePackument})`, async () => {
           mock(app.config.cnpmcore.experimental, 'syncPackageWithPackument', usePackument);
           await mockTarball();
-          await packageSyncerService.createTask(name, { upstreamRev: '10-abc' });
+          await packageSyncerService.createTask(name, { registryId, upstreamRev: '10-abc' });
           let { task, log } = await syncManifest('9-abc');
           assert.equal(task.state, TaskState.Success);
           assert.match(log, /Upstream has not reached rev 10-abc, will sync again in 1 minutes/);
@@ -623,8 +628,8 @@ describe('test/core/service/PackageSyncerService/executeTask.test.ts', () => {
         it(`should sync again when the tarball of a new version is not available (packument: ${usePackument})`, async () => {
           mock(app.config.cnpmcore.experimental, 'syncPackageWithPackument', usePackument);
           app.mockHttpclient(tarball, 'GET', { status: 404, data: '', persist: false });
-          await packageSyncerService.createTask(name, { upstreamRev: '2-abc' });
-          let { task, log } = await syncManifest('2-abc');
+          await packageSyncerService.createTask(name, { registryId, upstreamRev: '2-abc' });
+          let { task, log } = await syncManifest('2-abc', new Date(Date.now() - 59 * minute).toISOString());
           assert.equal(task.state, TaskState.Fail);
           assert.match(log, /Tarball of version 0\.0\.0 is not available, will sync again in 1 minutes/);
           assert.equal(await retryAfter(2 * minute), 1);
@@ -641,8 +646,8 @@ describe('test/core/service/PackageSyncerService/executeTask.test.ts', () => {
         it(`should not sync again when the tarball of an old version is not available (packument: ${usePackument})`, async () => {
           mock(app.config.cnpmcore.experimental, 'syncPackageWithPackument', usePackument);
           app.mockHttpclient(tarball, 'GET', { status: 404, data: '', persist: false });
-          await packageSyncerService.createTask(name, { upstreamRev: '2-abc' });
-          const { log } = await syncManifest('2-abc', '2021-12-11T18:09:24.624Z');
+          await packageSyncerService.createTask(name, { registryId, upstreamRev: '2-abc' });
+          const { log } = await syncManifest('2-abc', new Date(Date.now() - 61 * minute).toISOString());
           assert.match(log, /download tarball error/);
           assert.doesNotMatch(log, /will sync again/);
           assert.equal(await retryAfter(60 * minute), 0);
@@ -650,7 +655,7 @@ describe('test/core/service/PackageSyncerService/executeTask.test.ts', () => {
       }
 
       it('should stop after the last retry', async () => {
-        await packageSyncerService.createTask(name, { upstreamRev: '2-abc' });
+        await packageSyncerService.createTask(name, { registryId, upstreamRev: '2-abc' });
         for (const delay of [1, 5, 30]) {
           const { log } = await syncManifest();
           assert.ok(log.includes(`will sync again in ${delay} minutes`));
@@ -669,61 +674,12 @@ describe('test/core/service/PackageSyncerService/executeTask.test.ts', () => {
       });
 
       it('should ignore an invalid manifest', async () => {
-        await packageSyncerService.createTask(name, { upstreamRev: '2-abc' });
+        await packageSyncerService.createTask(name, { registryId, upstreamRev: '2-abc' });
         app.mockHttpclient(`https://registry.npmjs.org/${name}`, 'GET', { data: '<html>', persist: false });
         const task = await packageSyncerService.findExecuteTask();
         assert.ok(task);
         await packageSyncerService.executeTask(task);
         assert.match(task.error, /parse manifest error/);
-        assert.equal(await retryAfter(60 * minute), 0);
-      });
-
-      it('should keep a package in the queue when its task can not be created', async () => {
-        for (const fullname of ['foo', 'bar']) {
-          await packageSyncerService.retryStalePackageLater(fullname, { upstreamRev: '2-abc' });
-        }
-        mock.errorOnce(TaskService.prototype, 'createTask', 'mock create task error');
-        app.mockLog();
-        assert.equal(await retryAfter(2 * minute), 2);
-        app.expectLog('[PackageSyncerService.retryStalePackages:error]');
-        assert.ok(await packageSyncerService.findExecuteTask());
-        assert.equal(await packageSyncerService.findExecuteTask(), null);
-
-        assert.equal(await retryAfter(2 * minute), 1);
-        assert.ok(await packageSyncerService.findExecuteTask());
-        assert.equal(await retryAfter(60 * minute), 0);
-      });
-
-      it('should drop a package that moved to another registry', async () => {
-        await TestUtil.createPackage({ name: '@cnpm/foo' });
-        await PackageModel.update({ scope: '@cnpm', name: 'foo' }, { registryId: 'other' });
-        await packageSyncerService.retryStalePackageLater('@cnpm/foo', { registryId: 'mock', upstreamRev: '2-abc' });
-        assert.equal(await retryAfter(2 * minute), 1);
-        assert.equal(await packageSyncerService.findExecuteTask(), null);
-        assert.equal(await retryAfter(60 * minute), 0);
-      });
-
-      it('should wait once more when an earlier task is not finished', async () => {
-        const options = { upstreamRev: '2-abc' };
-        await packageSyncerService.createTask(name, { upstreamRev: '1-abc' });
-        await packageSyncerService.retryStalePackageLater(name, options);
-        // waiting task for another rev
-        assert.equal(await retryAfter(2 * minute), 1);
-        assert.equal(await retryAfter(2 * minute), 0);
-        // processing task, it may have read the old document already
-        const task = await packageSyncerService.findExecuteTask();
-        assert.ok(task);
-        assert.equal(await retryAfter(4 * minute), 1);
-        await taskService.finishTask(task, TaskState.Success, '');
-        assert.equal(await packageSyncerService.findExecuteTask(), null);
-
-        assert.equal(await retryAfter(6 * minute), 1);
-        const retryTask = await packageSyncerService.findExecuteTask();
-        assert.ok(retryTask);
-        assert.notEqual(retryTask.taskId, task.taskId);
-        const data = retryTask.data as SyncPackageTaskOptions;
-        assert.equal(data.upstreamRev, '2-abc');
-        assert.equal(data.upstreamRevRetries, 1);
         assert.equal(await retryAfter(60 * minute), 0);
       });
     });

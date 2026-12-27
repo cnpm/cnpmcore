@@ -6,6 +6,7 @@ import { E500 } from 'egg/errors';
 
 import { AbstractService } from '../../common/AbstractService.ts';
 import { AbstractChangeStream } from '../../common/adapter/changesStream/AbstractChangesStream.ts';
+import type { DelayQueueAdapter } from '../../common/adapter/DelayQueueAdapter.ts';
 import { GLOBAL_WORKER } from '../../common/constants.ts';
 import { TaskState, TaskType } from '../../common/enum/Task.ts';
 import { isTimeoutError } from '../../common/ErrorUtil.ts';
@@ -14,7 +15,12 @@ import type { PackageRepository } from '../../repository/PackageRepository.ts';
 import type { TaskRepository } from '../../repository/TaskRepository.ts';
 import type { Registry } from '../entity/Registry.ts';
 import { HOST_NAME, Task, type ChangesStreamTask, type SyncPackageTaskOptions } from '../entity/Task.ts';
-import { RegistryNotMatchError, type PackageSyncerService } from './PackageSyncerService.ts';
+import {
+  RegistryNotMatchError,
+  STALE_PACKAGE_QUEUE,
+  type PackageSyncerService,
+  type StalePackageItem,
+} from './PackageSyncerService.ts';
 import type { RegistryManagerService } from './RegistryManagerService.ts';
 import type { ScopeManagerService } from './ScopeManagerService.ts';
 import type { TaskService } from './TaskService.ts';
@@ -37,6 +43,8 @@ export class ChangesStreamService extends AbstractService {
   private readonly eggObjectFactory: EggObjectFactory;
   @Inject()
   private readonly packageRepository: PackageRepository;
+  @Inject()
+  private readonly delayQueueAdapter: DelayQueueAdapter;
 
   // 出于向下兼容考虑, changes_stream 类型 Task 分为
   // GLOBAL_WORKER: 默认的同步源
@@ -266,5 +274,60 @@ export class ChangesStreamService extends AbstractService {
     }
 
     return { lastSince, taskCount };
+  }
+
+  // create the sync tasks of the stale packages that are due now, only one process should run it at a time
+  public async retryStalePackages() {
+    const items = await this.delayQueueAdapter.findDue<StalePackageItem>(STALE_PACKAGE_QUEUE);
+    for (const item of items) {
+      const { fullname, registryId, upstreamRev, upstreamRevRetries } = item;
+      const tips = `Sync cause by stale upstream package, expected rev: ${upstreamRev}, retry: ${upstreamRevRetries}`;
+      try {
+        // the package or its scope may have moved to another registry since the change
+        const registry = registryId && (await this.registryManagerService.findByRegistryId(registryId));
+        if (!registry || !(await this.needSync(registry, fullname))) {
+          await this.delayQueueAdapter.remove(STALE_PACKAGE_QUEUE, item);
+          this.logger.info('[ChangesStreamService.retryStalePackages:skip] fullname: %s, tips: %s', fullname, tips);
+          continue;
+        }
+        const task = await this.packageSyncerService.createTask(fullname, {
+          authorIp: HOST_NAME,
+          authorId: 'ChangesStreamService',
+          registryId,
+          skipDependencies: true,
+          upstreamRev,
+          upstreamRevRetries,
+          tips,
+        });
+        const data = task.data as SyncPackageTaskOptions;
+        const merged = data.upstreamRev !== upstreamRev || data.upstreamRevRetries !== upstreamRevRetries;
+        if (merged) {
+          // an earlier task is not finished, it may have read the old document already: wait once more
+          await this.packageSyncerService.retryStalePackageLater(fullname, {
+            registryId,
+            upstreamRev,
+            upstreamRevRetries: upstreamRevRetries - 1,
+          });
+        } else {
+          await this.delayQueueAdapter.remove(STALE_PACKAGE_QUEUE, item);
+        }
+        this.logger.info(
+          '[ChangesStreamService.retryStalePackages:createTask] fullname: %s, task: %s, merged: %s, tips: %s',
+          fullname,
+          task.taskId,
+          merged,
+          tips,
+        );
+      } catch (err) {
+        // the item is still in the queue, the next run tries it again
+        this.logger.error(
+          '[ChangesStreamService.retryStalePackages:error] fullname: %s, error: %s, tips: %s',
+          fullname,
+          err,
+          tips,
+        );
+      }
+    }
+    return items.length;
   }
 }

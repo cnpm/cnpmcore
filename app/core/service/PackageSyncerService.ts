@@ -31,7 +31,7 @@ import type { TaskRepository } from '../../repository/TaskRepository.ts';
 import type { UserRepository } from '../../repository/UserRepository.ts';
 import type { Package } from '../entity/Package.ts';
 import type { Registry } from '../entity/Registry.ts';
-import { type CreateSyncPackageTask, HOST_NAME, type SyncPackageTaskOptions, Task } from '../entity/Task.ts';
+import { type CreateSyncPackageTask, type SyncPackageTaskOptions, Task } from '../entity/Task.ts';
 import type { User } from '../entity/User.ts';
 import type { CacheService } from './CacheService.ts';
 import { EventCorkAdvice } from './EventCorkerAdvice.ts';
@@ -44,13 +44,13 @@ import type { UserService } from './UserService.ts';
 
 // npm announces a change before every reader can see it. For some minutes a new package or the tarball of
 // a new version can be 404, or the manifest can be an older one.
-const STALE_PACKAGE_QUEUE = 'sync_stale_package';
+export const STALE_PACKAGE_QUEUE = 'sync_stale_package';
 const STALE_PACKAGE_RETRY_DELAYS = [60_000, 5 * 60_000, 30 * 60_000];
 // don't sync again for an old version, its tarball will stay missing
 const STALE_TARBALL_MAX_AGE = 60 * 60_000;
 
 type StalePackageOptions = Pick<SyncPackageTaskOptions, 'registryId' | 'upstreamRev' | 'upstreamRevRetries'>;
-type StalePackageItem = StalePackageOptions & { fullname: string; upstreamRevRetries: number };
+export type StalePackageItem = StalePackageOptions & { fullname: string; upstreamRevRetries: number };
 
 const UTF8MB3_RE = /[\u0020-\uD7FF\uE000-\uFFFD]/;
 
@@ -160,6 +160,7 @@ export class PackageSyncerService extends AbstractService {
     return await this.taskService.createTask(Task.createSyncPackage(fullname, options), true);
   }
 
+  // ChangesStreamService.retryStalePackages() creates the task when the delay is over
   // returns the delay, or undefined when there were enough retries
   public async retryStalePackageLater(fullname: string, options: StalePackageOptions) {
     const { registryId, upstreamRev, upstreamRevRetries = 0 } = options;
@@ -177,50 +178,6 @@ export class PackageSyncerService extends AbstractService {
     const delay = await this.retryStalePackageLater(task.targetName, options);
     if (!delay) return;
     logs.push(`[${isoNow()}] ⏳ ${reason}, will sync again in ${delay / 60_000} minutes`);
-  }
-
-  // create the sync tasks of the packages that are due now, only one process should run it at a time
-  public async retryStalePackages() {
-    const items = await this.delayQueueAdapter.findDue<StalePackageItem>(STALE_PACKAGE_QUEUE);
-    for (const item of items) {
-      const { fullname, ...options } = item;
-      const { upstreamRev, upstreamRevRetries } = options;
-      try {
-        const task = await this.createTask(fullname, {
-          ...options,
-          authorIp: HOST_NAME,
-          authorId: 'PackageSyncerService',
-          skipDependencies: true,
-          tips: `Sync cause by stale upstream package, expected rev: ${upstreamRev}, retry: ${upstreamRevRetries}`,
-        });
-        const data = task.data as SyncPackageTaskOptions;
-        const merged = data.upstreamRev !== upstreamRev || data.upstreamRevRetries !== upstreamRevRetries;
-        if (merged) {
-          // an earlier task is not finished, it may have read the old document already: wait once more
-          await this.delayQueueAdapter.push(
-            STALE_PACKAGE_QUEUE,
-            item,
-            STALE_PACKAGE_RETRY_DELAYS[upstreamRevRetries - 1],
-          );
-        } else {
-          await this.delayQueueAdapter.remove(STALE_PACKAGE_QUEUE, item);
-        }
-        this.logger.info(
-          '[PackageSyncerService.retryStalePackages:createTask] taskId: %s, targetName: %s, merged: %s, options: %j',
-          task.taskId,
-          fullname,
-          merged,
-          options,
-        );
-      } catch (err) {
-        if (err instanceof RegistryNotMatchError) {
-          await this.delayQueueAdapter.remove(STALE_PACKAGE_QUEUE, item);
-        }
-        // other errors: the item is still in the queue, the next run tries it again
-        this.logger.error('[PackageSyncerService.retryStalePackages:error] targetName: %s, error: %s', fullname, err);
-      }
-    }
-    return items.length;
   }
 
   public async findTask(taskId: string) {

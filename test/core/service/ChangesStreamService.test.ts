@@ -4,7 +4,7 @@ import { Readable } from 'node:stream';
 import { app, mock } from '@eggjs/mock/bootstrap';
 
 import { RegistryType } from '../../../app/common/enum/Registry.ts';
-import { TaskType } from '../../../app/common/enum/Task.ts';
+import { TaskState, TaskType } from '../../../app/common/enum/Task.ts';
 import type { Registry } from '../../../app/core/entity/Registry.ts';
 import { Task, type ChangesStreamTask, type SyncPackageTaskOptions } from '../../../app/core/entity/Task.ts';
 import { ChangesStreamService } from '../../../app/core/service/ChangesStreamService.ts';
@@ -243,6 +243,95 @@ describe('test/core/service/ChangesStreamService.test.ts', () => {
       assert.equal(changes.taskCount, 0);
       assert.equal(changes.lastSince, '3');
       assert.equal(task.data.since, '3');
+    });
+  });
+
+  describe('retryStalePackages()', () => {
+    const minute = 60_000;
+    let packageSyncerService: PackageSyncerService;
+
+    beforeEach(async () => {
+      packageSyncerService = await app.getEggObject(PackageSyncerService);
+    });
+
+    async function retryLater(fullname: string, registryId = npmRegistry.registryId) {
+      await packageSyncerService.retryStalePackageLater(fullname, { registryId, upstreamRev: '2-abc' });
+    }
+
+    // run the retries that are due after the given time
+    async function retryAfter(ms: number) {
+      const dateNow = Date.now;
+      const now = dateNow() + ms;
+      Date.now = () => now;
+      try {
+        return await changesStreamService.retryStalePackages();
+      } finally {
+        Date.now = dateNow;
+      }
+    }
+
+    it('should create a sync task when a package is due', async () => {
+      await retryLater('banana');
+      assert.equal(await retryAfter(0.9 * minute), 0);
+      assert.equal(await retryAfter(1.1 * minute), 1);
+      const syncTask = await packageSyncerService.findExecuteTask();
+      assert.equal(syncTask?.targetName, 'banana');
+      const data = syncTask.data as SyncPackageTaskOptions;
+      assert.equal(data.registryId, npmRegistry.registryId);
+      assert.equal(data.upstreamRev, '2-abc');
+      assert.equal(data.upstreamRevRetries, 1);
+      assert.equal(data.skipDependencies, true);
+      assert.equal(await retryAfter(60 * minute), 0);
+    });
+
+    it('should keep a package in the queue when its task can not be created', async () => {
+      await retryLater('banana');
+      await retryLater('cherry');
+      mock.errorOnce(TaskService.prototype, 'createTask', 'mock create task error');
+      app.mockLog();
+      assert.equal(await retryAfter(2 * minute), 2);
+      app.expectLog('[ChangesStreamService.retryStalePackages:error]');
+      assert.ok(await packageSyncerService.findExecuteTask());
+      assert.equal(await packageSyncerService.findExecuteTask(), null);
+
+      assert.equal(await retryAfter(2 * minute), 1);
+      assert.ok(await packageSyncerService.findExecuteTask());
+      assert.equal(await retryAfter(60 * minute), 0);
+    });
+
+    it('should drop a package that no longer belongs to the registry', async () => {
+      await retryLater('@fruit/banana');
+      await retryLater('cherry', 'removed');
+      await scopeManagerService.createScope({ name: '@fruit', registryId: cnpmRegistry.registryId });
+      app.mockLog();
+      assert.equal(await retryAfter(2 * minute), 2);
+      app.expectLog('[ChangesStreamService.retryStalePackages:skip] fullname: @fruit/banana');
+      app.expectLog('[ChangesStreamService.retryStalePackages:skip] fullname: cherry');
+      assert.equal(await packageSyncerService.findExecuteTask(), null);
+      assert.equal(await retryAfter(60 * minute), 0);
+    });
+
+    it('should wait once more when an earlier task is not finished', async () => {
+      await packageSyncerService.createTask('banana', { registryId: npmRegistry.registryId, upstreamRev: '1-abc' });
+      await retryLater('banana');
+      // waiting task for another rev
+      assert.equal(await retryAfter(2 * minute), 1);
+      assert.equal(await retryAfter(2 * minute), 0);
+      // processing task, it may have read the old document already
+      const earlierTask = await packageSyncerService.findExecuteTask();
+      assert.ok(earlierTask);
+      assert.equal(await retryAfter(4 * minute), 1);
+      await taskService.finishTask(earlierTask, TaskState.Success, '');
+      assert.equal(await packageSyncerService.findExecuteTask(), null);
+
+      assert.equal(await retryAfter(6 * minute), 1);
+      const syncTask = await packageSyncerService.findExecuteTask();
+      assert.ok(syncTask);
+      assert.notEqual(syncTask.taskId, earlierTask.taskId);
+      const data = syncTask.data as SyncPackageTaskOptions;
+      assert.equal(data.upstreamRev, '2-abc');
+      assert.equal(data.upstreamRevRetries, 1);
+      assert.equal(await retryAfter(60 * minute), 0);
     });
   });
 

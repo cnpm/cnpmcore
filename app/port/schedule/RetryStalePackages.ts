@@ -3,7 +3,7 @@ import { Schedule, ScheduleType, type IntervalParams } from 'egg/schedule';
 
 import type { CacheAdapter } from '../../common/adapter/CacheAdapter.ts';
 import { SyncMode } from '../../common/constants.ts';
-import type { PackageSyncerService } from '../../core/service/PackageSyncerService.ts';
+import type { ChangesStreamService } from '../../core/service/ChangesStreamService.ts';
 
 @Schedule<IntervalParams>({
   type: ScheduleType.WORKER,
@@ -13,7 +13,7 @@ import type { PackageSyncerService } from '../../core/service/PackageSyncerServi
 })
 export class RetryStalePackages {
   @Inject()
-  private readonly packageSyncerService: PackageSyncerService;
+  private readonly changesStreamService: ChangesStreamService;
 
   @Inject()
   private readonly cacheAdapter: CacheAdapter;
@@ -27,7 +27,7 @@ export class RetryStalePackages {
   async subscribe() {
     if (this.config.cnpmcore.syncMode === SyncMode.none || !this.config.cnpmcore.enableChangesStream) return;
     await this.cacheAdapter.usingLock('RetryStalePackages', 60, async () => {
-      const count = await this.packageSyncerService.retryStalePackages();
+      const count = await this.changesStreamService.retryStalePackages();
       this.logger.info('[RetryStalePackages:subscribe] retry %d packages', count);
     });
   }
