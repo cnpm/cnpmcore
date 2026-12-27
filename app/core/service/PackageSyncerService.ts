@@ -1064,8 +1064,8 @@ data sample: ${remoteData.subarray(0, 200).toString()}`;
         },
         isPrivate: false,
         publishTime,
-        // A packument sync never adds a version that is stored but missing from the manifests.
-        // Refresh after each publish, so that a selected task that stops early leaves none behind.
+        // With `syncPackageWithPackument` on, the next full sync never adds a version that is stored but missing
+        // from the manifests. Refresh after each publish, so that a selected task that stops early leaves none behind.
         skipRefreshPackageManifests: !packumentEnabled,
       };
       try {
@@ -1148,10 +1148,13 @@ data sample: ${remoteData.subarray(0, 200).toString()}`;
       }
     }
 
+    // The upstream was only asked for the selected versions, so it can lack versions and tags that still exist
+    // in its source. Leave their removal to a full sync.
+    const upstreamMayLackVersions = syncUpstream && !!specificVersions;
     const removeVersions: string[] = [];
     // 2.3 find out remove versions
     for (const existsVersion in existsVersionMap) {
-      if (!(existsVersion in versionMap)) {
+      if (!upstreamMayLackVersions && !(existsVersion in versionMap)) {
         const pkgVersion = await this.packageRepository.findPackageVersion(pkg.packageId, existsVersion);
         if (pkgVersion) {
           await this.packageManagerService.removePackageVersion(pkg, pkgVersion, true);
@@ -1203,7 +1206,7 @@ data sample: ${remoteData.subarray(0, 200).toString()}`;
     }
     // 3.1 find out remove tags
     for (const tag in existsDistTags) {
-      if (!(tag in distTags)) {
+      if (!upstreamMayLackVersions && !(tag in distTags)) {
         const changed = await this.packageManagerService.removePackageTag(pkg, tag);
         if (changed) {
           changedTags.push({ action: 'remove', tag });
