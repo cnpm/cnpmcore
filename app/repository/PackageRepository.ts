@@ -435,14 +435,16 @@ export class PackageRepository extends AbstractRepository {
   }
 
   // Resolve CDN downloads in one indexed lookup without loading the other manifests.
-  async findPackageVersionTarPath(scope: string, name: string, version: string): Promise<string | undefined> {
+  async findPackageVersionTar(scope: string, name: string, version: string) {
     const [tar] = (await this.Dist.select('dists.path')
       .join(this.PackageVersion, 'dists.distId = packageVersions.tarDistId')
       .join(this.Package, 'packageVersions.packageId = packages.packageId')
+      .select('packages.packageId')
       .where({ 'packages.scope': scope, 'packages.name': name, 'packageVersions.version': version })) as {
       path: string;
+      packages: { packageId: string };
     }[];
-    return tar?.path;
+    return tar && { packageId: tar.packages.packageId, path: tar.path };
   }
 
   async listPackageVersions(packageId: string): Promise<PackageVersionEntity[]> {

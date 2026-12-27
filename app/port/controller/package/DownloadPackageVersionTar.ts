@@ -49,10 +49,8 @@ export class DownloadPackageVersionTarController extends AbstractController {
       ctx.set('cache-control', PRIVATE_CACHE_CONTROL);
     }
     const version = this.getAndCheckVersionFromFilename(ctx, fullname, filenameWithVersion);
-    // Storage can generate a URL even after unpublish. Only redirect for a live version.
-    if (this.config.cnpmcore.syncMode === SyncMode.all && !this.config.cnpmcore.enableBlockPackageVersion) {
-      const tarPath = await this.packageRepository.findPackageVersionTarPath(scope, name, version);
-      const downloadUrl = tarPath && (await this.nfsAdapter.getDownloadUrl(tarPath));
+    if (this.config.cnpmcore.syncMode === SyncMode.all) {
+      const downloadUrl = await this.getLiveVersionUrl(scope, name, version);
       if (downloadUrl) {
         this.packageManagerService.plusPackageVersionCounter(fullname, version, isTeamBound);
         ctx.redirect(downloadUrl);
@@ -119,6 +117,17 @@ export class DownloadPackageVersionTarController extends AbstractController {
     // => /@emotion/utils/-/utils-0.11.3.tgz
     const filenameWithVersion = getScopeAndName(fullnameWithVersion)[1];
     return await this.download(ctx, fullname, filenameWithVersion);
+  }
+
+  // Storage can generate a URL even after unpublish. Only redirect to a live version that is not blocked.
+  private async getLiveVersionUrl(scope: string, name: string, version: string) {
+    const tar = await this.packageRepository.findPackageVersionTar(scope, name, version);
+    if (!tar?.path) return;
+    if (this.config.cnpmcore.enableBlockPackageVersion) {
+      const { blocked } = await this.packageVersionBlockRepository.isVersionBlocked(tar.packageId, version);
+      if (blocked) return;
+    }
+    return await this.nfsAdapter.getDownloadUrl(tar.path);
   }
 
   private async getTgzProxyStream(ctx: Context, fullname: string, version: string) {

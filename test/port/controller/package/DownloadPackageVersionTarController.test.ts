@@ -5,9 +5,12 @@ import { app, mock } from '@eggjs/mock/bootstrap';
 import { vi } from 'vite-plus/test';
 
 import { SyncMode } from '../../../../app/common/constants.ts';
+import { PackageVersionBlock } from '../../../../app/core/entity/PackageVersionBlock.ts';
 import { PackageManagerService } from '../../../../app/core/service/PackageManagerService.ts';
 import { NFSClientAdapter } from '../../../../app/infra/NFSClientAdapter.ts';
 import { Dist } from '../../../../app/repository/model/Dist.ts';
+import { PackageRepository } from '../../../../app/repository/PackageRepository.ts';
+import { PackageVersionBlockRepository } from '../../../../app/repository/PackageVersionBlockRepository.ts';
 import { type TestUser, TestUtil } from '../../../../test/TestUtil.ts';
 
 // Remote NFS clients (OSS, S3) expose url(), which makes the download
@@ -249,6 +252,25 @@ describe('test/port/controller/package/DownloadPackageVersionTarController.test.
       await app.httpRequest().get(`/${scopedName}/-/${name}-1.0.404404.tgz`).expect(404).expect({
         error: '[NOT_FOUND] @cnpm/testmodule-download-version-tar@1.0.404404 not found',
       });
+    });
+
+    it('should not redirect a blocked version to the CDN when syncMode=all', async () => {
+      mock(app.config.cnpmcore, 'syncMode', SyncMode.all);
+      mock(app.config.cnpmcore, 'enableBlockPackageVersion', true);
+      mock(nfsClientAdapter, 'url', (key: string) => `https://cdn.mock.com${key}`);
+      const url = `/${name}/-/${name}-1.0.0.tgz`;
+      await app.httpRequest().get(url).expect(302);
+
+      const packageRepository = await app.getEggObject(PackageRepository);
+      const pkg = await packageRepository.findPackage('', name);
+      assert.ok(pkg);
+      const blocks = await app.getEggObject(PackageVersionBlockRepository);
+      await blocks.savePackageVersionBlock(
+        PackageVersionBlock.create({ packageId: pkg.packageId, version: '1.0.0', reason: 'malware' }),
+      );
+      const res = await app.httpRequest().get(url).expect(451);
+      assert.match(res.body.error, /malware/);
+      assert.equal(res.headers.location, undefined);
     });
 
     it('should return 404 without a redirect or download count when the tarball dist row is missing', async () => {
