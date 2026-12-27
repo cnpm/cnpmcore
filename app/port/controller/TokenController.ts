@@ -9,19 +9,23 @@ import { AbstractController } from './AbstractController.ts';
 // Creating and viewing access tokens
 // https://docs.npmjs.com/creating-and-viewing-access-tokens#viewing-access-tokens
 
+// only allow 10 ip for now
+const CidrWhitelistRule = Type.Optional(
+  Type.Array(Type.String({ maxLength: 100, format: 'ip-or-cidr' }), { maxItems: 10 }),
+);
+
 const TokenOptionsRule = Type.Object({
   password: Type.String({ minLength: 8, maxLength: 100 }),
   readonly: Type.Optional(Type.Boolean()),
   automation: Type.Optional(Type.Boolean()),
-  // only allow 10 ip for now
-  cidr_whitelist: Type.Optional(Type.Array(Type.String({ maxLength: 100 }), { maxItems: 10 })),
+  cidr_whitelist: CidrWhitelistRule,
 });
 type TokenOptions = Static<typeof TokenOptionsRule>;
 
 const GranularTokenOptionsRule = Type.Object({
   automation: Type.Optional(Type.Boolean()),
   readonly: Type.Optional(Type.Boolean()),
-  cidr_whitelist: Type.Optional(Type.Array(Type.String({ maxLength: 100 }), { maxItems: 10 })),
+  cidr_whitelist: CidrWhitelistRule,
   name: Type.String({ maxLength: 255 }),
   description: Type.Optional(Type.String({ maxLength: 255 })),
   allowedScopes: Type.Optional(Type.Array(Type.String({ maxLength: 100 }), { maxItems: 50 })),

@@ -85,6 +85,15 @@ export class UserRoleManager {
     return user;
   }
 
+  // Behind a proxy without a limit on the forwarded addresses, ctx.ip is the first one in the
+  // X-Forwarded-For header, which the client can set to any value.
+  private get isClientIpForgeable() {
+    // the deprecated maxProxyCount doesn't count: egg keeps one more address than it says, so a
+    // deployment that sets it to the number of proxies still takes an address from the client
+    const { proxy, maxIpsCount } = this.config;
+    return proxy && !(maxIpsCount > 0);
+  }
+
   // {
   //   'user-agent': 'npm/8.1.2 node/v16.13.1 darwin arm64 workspaces/false',
   //   'npm-command': 'adduser',
@@ -112,6 +121,16 @@ export class UserRoleManager {
       return null;
     }
 
+    // enforce optional CIDR allowlist before touching lastUsedAt (client IP from egg, respects config.proxy)
+    const { token } = authorizedUserAndToken;
+    if (token.cidrWhitelist?.length && this.isClientIpForgeable) {
+      throw new ForbiddenError(
+        `Token "${token.tokenMark}" can't be used: the registry must set config.maxIpsCount to check its cidr_whitelist`,
+      );
+    }
+    if (!this.tokenService.checkCidrWhitelist(token, ctx.ip)) {
+      throw new ForbiddenError(`Token "${token.tokenMark}" is not allowed from ip "${ctx.ip}"`);
+    }
     // check token expired & set lastUsedAt
     await this.tokenService.checkTokenStatus(authorizedUserAndToken.token);
     this.currentAuthorizedToken = authorizedUserAndToken.token;
