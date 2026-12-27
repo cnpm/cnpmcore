@@ -123,13 +123,15 @@ export class UserRoleManager {
 
     // enforce optional CIDR allowlist before touching lastUsedAt (client IP from egg, respects config.proxy)
     const { token } = authorizedUserAndToken;
-    if (token.cidrWhitelist?.length && this.isClientIpForgeable) {
-      throw new ForbiddenError(
-        `Token "${token.tokenMark}" can't be used: the registry must set config.maxIpsCount to check its cidr_whitelist`,
-      );
-    }
-    if (!this.tokenService.checkCidrWhitelist(token, ctx.ip)) {
-      throw new ForbiddenError(`Token "${token.tokenMark}" is not allowed from ip "${ctx.ip}"`);
+    if (this.config.cnpmcore.enableTokenCidrWhitelist) {
+      if (token.cidrWhitelist?.length && this.isClientIpForgeable) {
+        throw new ForbiddenError(
+          `Token "${token.tokenMark}" can't be used: the registry must set config.maxIpsCount to check its cidr_whitelist`,
+        );
+      }
+      if (!this.tokenService.checkCidrWhitelist(token, ctx.ip)) {
+        throw new ForbiddenError(`Token "${token.tokenMark}" is not allowed from ip "${ctx.ip}"`);
+      }
     }
     // check token expired & set lastUsedAt
     await this.tokenService.checkTokenStatus(authorizedUserAndToken.token);

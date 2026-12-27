@@ -148,6 +148,14 @@ export interface CnpmcoreConfig {
    */
   enableWebAuthn: boolean;
   /**
+   * check the `cidr_whitelist` of a token when it is used, and answer 403 to clients outside the list.
+   * default is false: the list is stored, but not checked.
+   *
+   * Behind a reverse proxy, set egg's `proxy` and `maxIpsCount` first, so that the registry sees the client ip.
+   * Existing tokens are checked too: look for rows in `tokens` with a non-empty `cidr_whitelist` before enabling.
+   */
+  enableTokenCidrWhitelist?: boolean;
+  /**
    * http response cache control header
    */
   enableCDN: boolean;

@@ -310,11 +310,14 @@ Required. Must provide current password.
 | `automation`     | boolean | No       | Mark token for automation use       |
 | `cidr_whitelist` | array   | No       | IPs or CIDR ranges allowed to use the token (max 10) |
 
-The registry checks `cidr_whitelist` on every request that uses the token and answers `403` for other addresses.
+By default the registry only stores `cidr_whitelist`. Set `CNPMCORE_CONFIG_ENABLE_TOKEN_CIDR_WHITELIST=true` to check it
+on every request that uses the token and answer `403` for other addresses. This applies to existing tokens too. Entries
+that are not a valid IP or CIDR range never match, and new tokens can't be created with them.
+
 IPv4 entries only match IPv4 clients, and IPv6 entries only match IPv6 clients. Write IPv4 addresses in the plain
 notation: IPv4-mapped IPv6 entries such as `::ffff:10.0.0.1` are rejected with `422`.
 
-Behind a reverse proxy:
+Behind a reverse proxy, do this before you turn the check on:
 
 - Set `CNPMCORE_EGG_PROXY=true`. Otherwise the registry only sees the address of the proxy, and a `cidr_whitelist` that
   contains this address lets everyone in.

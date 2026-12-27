@@ -5,7 +5,6 @@ import npa from 'npm-package-arg';
 import semver from 'semver';
 
 import binaryConfig, { type BinaryName } from '../../config/binaries.ts';
-import { parseCidr } from '../common/CidrUtil.ts';
 import { HookType } from '../common/enum/Hook.ts';
 import { RegistryType } from '../common/enum/Registry.ts';
 
@@ -152,12 +151,6 @@ export function patchAjv(ajv: Ajv) {
       } catch {
         return false;
       }
-    },
-  });
-  ajv.addFormat('ip-or-cidr', {
-    type: 'string',
-    validate: (entry: string) => {
-      return !!parseCidr(entry);
     },
   });
   ajv.addFormat('binary-name', {
