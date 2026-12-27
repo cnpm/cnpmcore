@@ -49,6 +49,7 @@ import {
   PACKAGE_BLOCKED,
   PACKAGE_MAINTAINER_CHANGED,
   PACKAGE_MAINTAINER_REMOVED,
+  PACKAGE_MANIFESTS_RESET,
   PACKAGE_META_CHANGED,
   PACKAGE_TAG_ADDED,
   PACKAGE_TAG_CHANGED,
@@ -1091,7 +1092,9 @@ export class PackageManagerService extends AbstractService {
     await this.distRepository.destroyDist(pendingUnpublish(pkg));
     await this._removePackageVersionAndDist(pkg, pkgVersion.version, pkgVersion);
     await this._saveEmptyManifests(pkg, { created: pkg.createdAt, modified: pkg.updatedAt }, { force: true });
-    await this.cacheService.removeCache(pkg.fullname);
+    // A sync task holds its events until it ends, also when it fails. Until then the cached manifests
+    // keep installs working while the versions are downloaded again.
+    this.eventBus.emit(PACKAGE_MANIFESTS_RESET, pkg.fullname);
   }
 
   private async _saveEmptyManifests(

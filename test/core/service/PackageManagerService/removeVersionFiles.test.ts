@@ -51,31 +51,36 @@ describe('test/core/service/PackageManagerService/removeVersionFiles.test.ts', (
     }
   });
 
-  it('keeps file records for retry if storage removal fails', async () => {
-    const { pkg, version, files } = await createVersionWithFiles();
-    const manager = await app.getEggObject(PackageManagerService);
-    const fileRepository = await app.getEggObject(PackageVersionFileRepository);
-    const nfs = await app.getEggObject(NFSClientAdapter);
-    const remove = nfs.remove.bind(nfs);
-    let failRemoval = true;
-    mock(nfs, 'remove', async (path: string) => {
-      if (failRemoval && path.includes('/files/')) throw new Error('file removal failed');
-      if (!failRemoval && path === version.tarDist.path) {
-        // Some storage adapters report a missing object on the second delete.
-        throw Object.assign(new Error('already removed'), { status: 404 });
+  for (const [client, missing] of [
+    ['OSS', { status: 404 }],
+    ['S3', { $metadata: { httpStatusCode: 404 } }],
+  ] as const) {
+    it(`keeps file records for retry if storage removal fails (${client})`, async () => {
+      const { pkg, version, files } = await createVersionWithFiles();
+      const manager = await app.getEggObject(PackageManagerService);
+      const fileRepository = await app.getEggObject(PackageVersionFileRepository);
+      const nfs = await app.getEggObject(NFSClientAdapter);
+      const remove = nfs.remove.bind(nfs);
+      let failRemoval = true;
+      mock(nfs, 'remove', async (path: string) => {
+        if (failRemoval && path.includes('/files/')) throw new Error('file removal failed');
+        if (!failRemoval && path === version.tarDist.path) {
+          // Some storage adapters report a missing object on the second delete.
+          throw Object.assign(new Error('already removed'), missing);
+        }
+        await remove(path);
+      });
+
+      await assert.rejects(manager.unpublishPackage(pkg), /file removal failed/);
+
+      assert.ok(await fileRepository.hasPackageVersionFiles(version.packageVersionId));
+      for (const { dist } of files) {
+        assert.ok(await Dist.findOne({ distId: dist.distId }));
       }
-      await remove(path);
+
+      failRemoval = false;
+      await manager.unpublishPackage(pkg);
+      assert.equal(await fileRepository.hasPackageVersionFiles(version.packageVersionId), false);
     });
-
-    await assert.rejects(manager.unpublishPackage(pkg), /file removal failed/);
-
-    assert.ok(await fileRepository.hasPackageVersionFiles(version.packageVersionId));
-    for (const { dist } of files) {
-      assert.ok(await Dist.findOne({ distId: dist.distId }));
-    }
-
-    failRemoval = false;
-    await manager.unpublishPackage(pkg);
-    assert.equal(await fileRepository.hasPackageVersionFiles(version.packageVersionId), false);
-  });
+  }
 });

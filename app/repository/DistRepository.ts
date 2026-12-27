@@ -116,8 +116,10 @@ export class DistRepository {
     try {
       await this.nfsAdapter.remove(dist.path);
     } catch (err) {
-      // An interrupted unpublish may have already deleted this object.
-      if (err.status !== 404 && err.code !== 'ENOENT') throw err;
+      // An interrupted unpublish may have already deleted this object. The S3 client reports the
+      // status in $metadata.
+      const status = err.status ?? err.$metadata?.httpStatusCode;
+      if (status !== 404 && err.code !== 'ENOENT') throw err;
     }
   }
 

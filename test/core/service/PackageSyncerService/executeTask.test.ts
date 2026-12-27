@@ -89,15 +89,27 @@ describe('test/core/service/PackageSyncerService/executeTask.test.ts', () => {
         }
 
         await sync(false);
-        // Keep the replacement download on hold until a downstream client has read the feed.
+        const cachedVersions = async () => {
+          const { body } = await app.httpRequest().get('/foobar').expect(200);
+          await app.backgroundTasksFinished();
+          return Object.keys(body.versions ?? {});
+        };
+        assert.deepEqual(await cachedVersions(), ['1.1.0']);
+        // Keep the replacement download on hold until clients have read the feed and the manifest.
         let duringDownload: string[] = [];
+        let installable: string[] = [];
         const client = packageSyncerService['httpClient'];
         const request = client.request.bind(client);
         mock(client, 'request', async (...args: Parameters<typeof request>) => {
-          if (args[0] === tarball) duringDownload = await versionChanges();
+          if (args[0] === tarball) {
+            duringDownload = await versionChanges();
+            installable = await cachedVersions();
+          }
           return request(...args);
         });
         await sync(true);
+        assert.deepEqual(installable, ['1.1.0']);
+        assert.deepEqual(await cachedVersions(), ['1.1.0']);
         assert.deepEqual(duringDownload, [PACKAGE_VERSION_ADDED]);
         assert.deepEqual(await versionChanges(), [PACKAGE_VERSION_ADDED, PACKAGE_VERSION_ADDED]);
       });
@@ -122,8 +134,12 @@ describe('test/core/service/PackageSyncerService/executeTask.test.ts', () => {
           persist: false,
         });
         await sync();
+        // Fill the cache. It must not outlive the failed replacement.
+        assert.ok((await app.httpRequest().get('/foobar').expect(200)).body.versions['1.1.0']);
+        await app.backgroundTasksFinished();
         app.mockHttpclient(tarball, 'GET', { status: 500, data: 'mock error', persist: false, repeats: 10 });
         await sync(true);
+        await app.backgroundTasksFinished();
         // A downstream registry removes a package that has an unpublish time.
         const { body } = await app.httpRequest().get('/foobar').expect(200);
         assert.equal(body.versions, undefined);
