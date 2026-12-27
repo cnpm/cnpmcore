@@ -360,7 +360,11 @@ export class PackageSyncerService extends AbstractService {
     logs.push(`[${isoNow()}][UP] 🚧🚧🚧🚧🚧 Waiting sync "${fullname}" task on ${registry} 🚧🚧🚧🚧🚧`);
     const failEnd = `❌❌❌❌❌ Sync ${registry}/${fullname} 🚮 give up 🚮 ❌❌❌❌❌`;
     try {
-      const { data, status, res } = await this.npmRegistry.createSyncTask(fullname, { remoteAuthToken });
+      const { specificVersions } = task.data as SyncPackageTaskOptions;
+      const { data, status, res } = await this.npmRegistry.createSyncTask(fullname, {
+        remoteAuthToken,
+        specificVersions,
+      });
       logs.push(
         `[${isoNow()}][UP] 🚧 HTTP [${status}] timing: ${JSON.stringify(res.timing)}, data: ${JSON.stringify(data)}`,
       );
@@ -430,6 +434,22 @@ export class PackageSyncerService extends AbstractService {
     }
     logs.push(`[${isoNow()}][UP] ${failEnd}`);
     await this.taskService.appendTaskLog(task, logs.join('\n'));
+  }
+
+  /**
+   * Ask the upstream for all versions without waiting for them. It lacks some that are stored here, and a later
+   * full sync would remove those if they were still missing there.
+   */
+  private async requestFullUpstreamSync(fullname: string) {
+    const registry = this.npmRegistry.registry;
+    const remoteAuthToken = await this.registryManagerService.getAuthTokenByRegistryHost(registry);
+    const message = `Local versions of ${fullname} are missing on ${registry}, request a full sync there`;
+    try {
+      const { data, status } = await this.npmRegistry.createSyncTaskWithToken(fullname, { remoteAuthToken });
+      return `[${isoNow()}][UP] ${data.logId ? '🚧' : '❌'} ${message}, HTTP [${status}], data: ${JSON.stringify(data)}`;
+    } catch (err) {
+      return `[${isoNow()}][UP] ❌ ${message}, error: ${err}`;
+    }
   }
 
   private isRemovedInRemote(
@@ -641,12 +661,14 @@ export class PackageSyncerService extends AbstractService {
     const taskQueueHighWaterSize = this.config.cnpmcore.taskQueueHighWaterSize;
     const taskQueueInHighWaterState = taskQueueLength >= taskQueueHighWaterSize;
     const skipDependencies = taskQueueInHighWaterState ? true : !!originSkipDependencies;
-    const syncUpstream = !!(
-      !taskQueueInHighWaterState &&
+    const upstreamFirst =
       this.config.cnpmcore.sourceRegistryIsCNpm &&
       this.config.cnpmcore.syncUpstreamFirst &&
-      registry.name === PresetRegistryName.default
-    );
+      registry.name === PresetRegistryName.default;
+    const syncUpstream = upstreamFirst && !taskQueueInHighWaterState;
+    // This upstream is asked for selected versions only, so it can lack others that still exist in its source.
+    // A task for selected versions removes nothing just because it is missing there. A full sync does that.
+    const keepMissingVersions = upstreamFirst && !!specificVersions;
     const logUrl = `${this.config.cnpmcore.registry}/-/package/${fullname}/syncs/${task.taskId}/log`;
     this.logger.info(
       '[PackageSyncerService.executeTask:start] taskId: %s, targetName: %s, attempts: %s, taskQueue: %s/%s, syncUpstream: %s, log: %s',
@@ -828,7 +850,8 @@ data sample: ${remoteData.subarray(0, 200).toString()}`;
     }
 
     if (status === 404) {
-      const { syncDeleteOnNotFound, syncDeleteMode } = this.config.cnpmcore;
+      const { syncDeleteMode } = this.config.cnpmcore;
+      const syncDeleteOnNotFound = this.config.cnpmcore.syncDeleteOnNotFound && !keepMissingVersions;
       let nextCheck: { check: number; dueAt: number } | undefined;
       // the package was published again when a newer manifest was used since
       if (upstreamDeleted && !(lastManifestRev > getRevNumber(upstreamRev))) {
@@ -852,6 +875,9 @@ data sample: ${remoteData.subarray(0, 200).toString()}`;
       if (syncDeleteOnNotFound && !nextCheck) {
         await this.syncDeletePkg({ task, pkg, logs, logUrl, url: remoteUrl, data: remoteData });
         return;
+      }
+      if (keepMissingVersions && syncUpstream && pkg) {
+        logs.push(await this.requestFullUpstreamSync(fullname));
       }
       // ignore 404 status
       // https://github.com/cnpm/cnpmcore/issues/739
@@ -887,7 +913,11 @@ data sample: ${remoteData.subarray(0, 200).toString()}`;
 
     logs.push(`[${isoNow()}] HTTP [${status}] body size: ${remoteData.length}, timing: ${JSON.stringify(res.timing)}`);
 
-    if (this.config.cnpmcore.experimental.syncPackageWithPackument && !this.config.cnpmcore.strictSyncSpecivicVersion) {
+    // The packument path does not support version selection yet. Keep selected
+    // tasks on the JSON path so unrelated history cannot block their sync.
+    const packumentEnabled =
+      this.config.cnpmcore.experimental.syncPackageWithPackument && !this.config.cnpmcore.strictSyncSpecivicVersion;
+    if (packumentEnabled && !specificVersions) {
       await this.syncPackageWithPackument({ task, remoteData, pkg, registry, logUrl, remoteUrl, logs });
       return;
     }
@@ -1041,9 +1071,18 @@ data sample: ${remoteData.subarray(0, 200).toString()}`;
     const existsVersionMap = existsData?.versions ?? {};
     const existsVersionCount = Object.keys(existsVersionMap).length;
     const abbreviatedVersionMap = abbreviatedManifests?.versions ?? {};
+    // Like a packument sync, compare with the stored versions: a blocked one is not in the manifests.
+    const existsVersions = packumentEnabled
+      ? await this.packageVersionRepository.findAllVersions(scope, name)
+      : Object.keys(existsVersionMap);
+    const missingVersions = existsVersions.filter((version) => !(version in versionMap));
+    if (keepMissingVersions && syncUpstream && missingVersions.length > 0) {
+      logs.push(await this.requestFullUpstreamSync(fullname));
+    }
     // 2. save versions
     if (
       specificVersions &&
+      distTags.latest &&
       !this.config.cnpmcore.strictSyncSpecivicVersion &&
       !specificVersions.includes(distTags.latest)
     ) {
@@ -1282,7 +1321,9 @@ data sample: ${remoteData.subarray(0, 200).toString()}`;
         },
         isPrivate: false,
         publishTime,
-        skipRefreshPackageManifests: true,
+        // With `syncPackageWithPackument` on, the next full sync never adds a version that is stored but missing
+        // from the manifests. Refresh after each publish, so that a selected task that stops early leaves none behind.
+        skipRefreshPackageManifests: !packumentEnabled,
       };
       try {
         // 当 version 记录已经存在时，还需要校验一下 pkg.manifests 是否存在
@@ -1366,15 +1407,13 @@ data sample: ${remoteData.subarray(0, 200).toString()}`;
 
     const removeVersions: string[] = [];
     // 2.3 find out remove versions
-    for (const existsVersion in existsVersionMap) {
-      if (!(existsVersion in versionMap)) {
-        const pkgVersion = await this.packageRepository.findPackageVersion(pkg.packageId, existsVersion);
-        if (pkgVersion) {
-          await this.packageManagerService.removePackageVersion(pkg, pkgVersion, true);
-          logs.push(`[${isoNow()}] 🟢 Removed version ${existsVersion} success`);
-        }
-        removeVersions.push(existsVersion);
+    for (const version of keepMissingVersions ? [] : missingVersions) {
+      const pkgVersion = await this.packageRepository.findPackageVersion(pkg.packageId, version);
+      if (pkgVersion) {
+        await this.packageManagerService.removePackageVersion(pkg, pkgVersion, true);
+        logs.push(`[${isoNow()}] 🟢 Removed version ${version} success`);
       }
+      removeVersions.push(version);
     }
 
     logs.push(
@@ -1394,7 +1433,9 @@ data sample: ${remoteData.subarray(0, 200).toString()}`;
     //   "latest": "0.0.7"
     // },
     const changedTags: { tag: string; version?: string; action: string }[] = [];
-    const existsDistTags = (existsData && existsData['dist-tags']) || {};
+    // Like a packument sync, read the tags after the refresh. It can bring back one whose version was hidden.
+    const existsDistTags =
+      (packumentEnabled ? await this.packageManagerService.distTags(pkg) : existsData?.['dist-tags']) ?? {};
     let shouldRefreshDistTags = false;
     for (const tag in distTags) {
       const version = distTags[tag];
@@ -1408,6 +1449,13 @@ data sample: ${remoteData.subarray(0, 200).toString()}`;
         logs.push(`[${isoNow()}] 🚧 invalid tag(${tag}: ${version}), version is not exists, skip`);
         continue;
       }
+      // An upstream without the current version can have moved the tag to the best one it has.
+      // Read the stored tag: its version can be hidden, or stored while this task was running.
+      const current = keepMissingVersions && (await this.packageRepository.findPackageTag(pkg.packageId, tag))?.version;
+      if (current && !(current in versionMap) && semver.lt(version, current, true)) {
+        logs.push(`[${isoNow()}] 🚧 Keep tag(${tag}: ${current}), its version is missing on the upstream`);
+        continue;
+      }
       const changed = await this.packageManagerService.savePackageTag(pkg, tag, version);
       if (changed) {
         changedTags.push({ action: 'change', tag, version });
@@ -1419,7 +1467,7 @@ data sample: ${remoteData.subarray(0, 200).toString()}`;
     }
     // 3.1 find out remove tags
     for (const tag in existsDistTags) {
-      if (!(tag in distTags)) {
+      if (!keepMissingVersions && !(tag in distTags)) {
         const changed = await this.packageManagerService.removePackageTag(pkg, tag);
         if (changed) {
           changedTags.push({ action: 'remove', tag });
