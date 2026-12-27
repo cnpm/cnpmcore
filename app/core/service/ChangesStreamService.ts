@@ -291,7 +291,7 @@ export class ChangesStreamService extends AbstractService {
     const items = await this.delayQueueAdapter.findDue<StalePackageItem>(STALE_PACKAGE_QUEUE);
     for (const item of items) {
       const { fullname, ...options } = item;
-      const { registryId, upstreamRev, upstreamRevRetries, upstreamNotFoundCheck } = options;
+      const { registryId, specificVersions, upstreamRev, upstreamRevRetries, upstreamNotFoundCheck } = options;
       const tips = upstreamNotFoundCheck
         ? `Sync cause by missing upstream package, check: ${upstreamNotFoundCheck}`
         : `Sync cause by stale upstream package, expected rev: ${upstreamRev}, retry: ${upstreamRevRetries}`;
@@ -303,18 +303,22 @@ export class ChangesStreamService extends AbstractService {
           this.logger.info('[ChangesStreamService.retryStalePackages:skip] fullname: %s, tips: %s', fullname, tips);
           continue;
         }
-        const task = await this.packageSyncerService.createTask(fullname, {
-          ...options,
-          authorIp: HOST_NAME,
-          authorId: 'ChangesStreamService',
-          skipDependencies: true,
-          tips,
-        });
+        // creating a task again moves the waiting one to the end of the queue
+        const task =
+          (await this.taskRepository.findTaskByTargetName(fullname, TaskType.SyncPackage)) ??
+          (await this.packageSyncerService.createTask(fullname, {
+            skipDependencies: true,
+            ...options,
+            authorIp: HOST_NAME,
+            authorId: 'ChangesStreamService',
+            tips,
+          }));
         const data = task.data as SyncPackageTaskOptions;
         const merged =
           data.upstreamRev !== upstreamRev ||
           data.upstreamRevRetries !== upstreamRevRetries ||
-          data.upstreamNotFoundCheck !== upstreamNotFoundCheck;
+          data.upstreamNotFoundCheck !== upstreamNotFoundCheck ||
+          (!!data.specificVersions && !specificVersions?.every((version) => data.specificVersions?.includes(version)));
         if (merged) {
           // an earlier task is not finished, it may have read the old document already: wait once more
           await this.packageSyncerService.postponeStalePackage(item);

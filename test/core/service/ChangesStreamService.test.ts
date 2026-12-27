@@ -386,6 +386,43 @@ describe('test/core/service/ChangesStreamService.test.ts', () => {
       assert.equal(data.upstreamRevRetries, 1);
       assert.equal(await retryAfter(60 * minute), 0);
     });
+
+    it('should not move a waiting task to the end of the queue', async () => {
+      await packageSyncerService.createTask('banana', { registryId: npmRegistry.registryId, upstreamRev: '1-abc' });
+      await packageSyncerService.createTask('cherry');
+      await retryLater('banana');
+      assert.equal(await retryAfter(2 * minute), 1);
+      assert.equal((await packageSyncerService.findExecuteTask())?.targetName, 'banana');
+      assert.equal((await packageSyncerService.findExecuteTask())?.targetName, 'cherry');
+      assert.equal(await retryAfter(4 * minute), 1);
+    });
+
+    for (const specificVersions of [undefined, ['1.0.0', '2.0.0']]) {
+      it(`should wait once more when an earlier task does not sync the versions: ${specificVersions?.join() ?? 'all'}`, async () => {
+        await packageSyncerService.createTask('banana', { specificVersions: ['1.0.0'] });
+        const earlierTask = await packageSyncerService.findExecuteTask();
+        assert.ok(earlierTask);
+        await packageSyncerService.postponeStalePackage({
+          fullname: 'banana',
+          registryId: npmRegistry.registryId,
+          specificVersions,
+        });
+        await packageSyncerService.postponeStalePackage({
+          fullname: 'banana',
+          registryId: npmRegistry.registryId,
+          specificVersions: ['1.0.0'],
+        });
+        assert.equal(await retryAfter(2 * minute), 2);
+        await taskService.finishTask(earlierTask, TaskState.Success, '');
+        assert.equal(await packageSyncerService.findExecuteTask(), null);
+
+        assert.equal(await retryAfter(4 * minute), 1);
+        const syncTask = await packageSyncerService.findExecuteTask();
+        assert.ok(syncTask);
+        assert.deepEqual((syncTask.data as SyncPackageTaskOptions).specificVersions, specificVersions);
+        assert.equal(await retryAfter(60 * minute), 0);
+      });
+    }
   });
 
   describe('suspendSync()', () => {
