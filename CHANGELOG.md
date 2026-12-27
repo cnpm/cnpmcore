@@ -2,6 +2,19 @@
 
 ## 4.38.0 (2026-12-27)
 
+No database migration is needed.
+
+### Upgrade notes
+
+* Sync: when npm answers 404 or an old document right after a change, the package is synced again after 1, 5 and 30 minutes. (#1254)
+* Sync: when the upstream answers 404 for an existing package, it is only removed after 24 hours of 404 responses. It is still removed at once when the upstream announced the removal with `deleted: true`. Set `CNPMCORE_CONFIG_SYNC_DELETE_ON_NOT_FOUND=false` to never remove a package because of a 404. (#1254)
+* Sync: a package that was unpublished from npm is now removed even if its document still lists maintainers. (#1253)
+* Download: with `syncMode=all`, the tarball of a removed version is no longer served from the storage. With `CNPMCORE_CONFIG_ENABLE_BLOCK_PACKAGE_VERSION=true`, the tarball of a blocked version returns 451. (#1240)
+* New option `CNPMCORE_CONFIG_ENABLE_TOKEN_CIDR_WHITELIST`, off by default: check the `cidr_whitelist` of a token against the client IP. Behind a reverse proxy, read [the deployment guide](https://github.com/cnpm/cnpmcore/blob/master/docs/deploy-in-docker.md) before you turn it on. (#1177, #1251)
+* New option `CNPMCORE_CONFIG_ENABLE_PRIVATE_CHANGES_FILTER`, off by default: show changes of private packages in `/_changes` only to tokens that can read them. Upgrade downstream registries before you turn it on. See [the guide](https://github.com/cnpm/cnpmcore/blob/master/docs/org-team.en.md). (#1173)
+
+### Changes
+
 * fix: keep dist rows in sync when stored files are replaced (#1226) ([3375381](https://github.com/cnpm/cnpmcore/commit/3375381))
 * fix(sync): skip private packages without a registry (#1255) ([26e8924](https://github.com/cnpm/cnpmcore/commit/26e8924))
 * feat: mirror fnOS CLI and Fygo CLI release binaries (#1169) ([63034d7](https://github.com/cnpm/cnpmcore/commit/63034d7))
@@ -11,8 +24,7 @@
 * fix(sync): remove an unpublished package that still has maintainers (#1253) ([d8428a9](https://github.com/cnpm/cnpmcore/commit/d8428a9))
 * fix(sync): clean up stale version data on unpublish (#1240) ([7156445](https://github.com/cnpm/cnpmcore/commit/7156445))
 * perf: hash tokens with crypto.hash() (#1252) ([38570d8](https://github.com/cnpm/cnpmcore/commit/38570d8))
-* feat: check token cidr_whitelist only when it is enabled (#1251) ([843ec03](https://github.com/cnpm/cnpmcore/commit/843ec03))
-* feat!: enforce token cidr_whitelist against client IP (#1177) ([f15f989](https://github.com/cnpm/cnpmcore/commit/f15f989))
+* feat: check token cidr_whitelist against client IP, off by default (#1177, #1251) ([f15f989](https://github.com/cnpm/cnpmcore/commit/f15f989), [843ec03](https://github.com/cnpm/cnpmcore/commit/843ec03))
 * chore(deps): update docker.elastic.co/elasticsearch/elasticsearch docker tag to v9 (#1250) ([7ef2994](https://github.com/cnpm/cnpmcore/commit/7ef2994))
 * chore(deps): update docker.elastic.co/elasticsearch/elasticsearch docker tag to v8.19.27 (#1249) ([1a8cc9c](https://github.com/cnpm/cnpmcore/commit/1a8cc9c))
 * ci: speed up the test jobs (#1248) ([90ea54d](https://github.com/cnpm/cnpmcore/commit/90ea54d))
