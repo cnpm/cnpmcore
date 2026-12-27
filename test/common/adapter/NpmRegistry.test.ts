@@ -46,6 +46,17 @@ describe('test/common/adapter/CacheAdapter.test.ts', () => {
       app.mockAgent().assertNoPendingInterceptors();
     });
 
+    it('should return the status when the upstream answers without a body', async () => {
+      app
+        .mockAgent()
+        .get('https://registry.npmjs.org')
+        .intercept({ method: 'PUT', path: '/-/package/example/syncs' })
+        .reply(404, '');
+      const result = await npmRegistry.createSyncTask('example', { specificVersions: ['1.0.0'] });
+      assert.equal(result.status, 404);
+      assert.equal(result.data.logId, undefined);
+    });
+
     it('should retain the legacy upstream request for full synchronization', async () => {
       app.mockHttpclient('https://registry.npmjs.org/example/sync?sync_upstream=true&nodeps=true', 'PUT', {
         data: { ok: true, logId: 'full-task' },

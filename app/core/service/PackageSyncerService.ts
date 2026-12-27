@@ -670,11 +670,9 @@ data sample: ${remoteData.subarray(0, 200).toString()}`;
 
     // The packument path does not support version selection yet. Keep selected
     // tasks on the JSON path so unrelated history cannot block their sync.
-    if (
-      this.config.cnpmcore.experimental.syncPackageWithPackument &&
-      !this.config.cnpmcore.strictSyncSpecivicVersion &&
-      !specificVersions
-    ) {
+    const packumentEnabled =
+      this.config.cnpmcore.experimental.syncPackageWithPackument && !this.config.cnpmcore.strictSyncSpecivicVersion;
+    if (packumentEnabled && !specificVersions) {
       await this.syncPackageWithPackument({ task, remoteData, pkg, registry, logUrl, remoteUrl, logs });
       return;
     }
@@ -1066,7 +1064,9 @@ data sample: ${remoteData.subarray(0, 200).toString()}`;
         },
         isPrivate: false,
         publishTime,
-        skipRefreshPackageManifests: true,
+        // A packument sync never adds a version that is stored but missing from the manifests.
+        // Refresh after each publish, so that a selected task that stops early leaves none behind.
+        skipRefreshPackageManifests: !packumentEnabled,
       };
       try {
         // 当 version 记录已经存在时，还需要校验一下 pkg.manifests 是否存在

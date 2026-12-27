@@ -133,6 +133,57 @@ describe('test/core/service/PackageSyncerService/executeTaskWithPackument.test.t
       });
     }
 
+    it('should keep a selected version in the manifests when the task stops early', async () => {
+      const manifest = JSON.parse(
+        (await TestUtil.readFixturesFile('registry.npmjs.org/cnpmcore-test-sync-deprecated.json')).toString(),
+      );
+      const name = manifest.name;
+      const first = manifest.versions['0.0.0'];
+      const tarball = await TestUtil.readFixturesFile('registry.npmjs.org/foobar/-/foobar-1.0.0.tgz');
+      const sync = async (versions: string[], specificVersions?: string[]) => {
+        manifest.versions = Object.fromEntries(
+          versions.map((version) => [
+            version,
+            {
+              ...first,
+              version,
+              dist: {
+                ...first.dist,
+                unpackedSize: version === '0.0.2' ? 300 * 1024 * 1024 : 250,
+                tarball: `https://registry.npmjs.org/${name}/-/${name}-${version}.tgz`,
+              },
+            },
+          ]),
+        );
+        manifest['dist-tags'] = { latest: versions.at(-1) };
+        app.mockHttpclient(`https://registry.npmjs.org/${name}`, 'GET', {
+          data: JSON.stringify(manifest),
+          persist: false,
+        });
+        await packageSyncerService.createTask(name, { specificVersions });
+        const task = await packageSyncerService.findExecuteTask();
+        assert.ok(task);
+        await packageSyncerService.executeTask(task);
+        await app.backgroundTasksFinished();
+        const finished = await packageSyncerService.findTask(task.taskId);
+        const { data } = await packageManagerService.listPackageFullManifests('', name);
+        return { state: finished?.state, versions: Object.keys(data?.versions ?? {}).sort() };
+      };
+      app.mockHttpclient(/https:\/\/registry\.npmjs\.org\/.+\.tgz/, 'GET', { data: tarball, persist: true });
+      assert.deepEqual(await sync(['0.0.0']), { state: TaskState.Success, versions: ['0.0.0'] });
+
+      // 0.0.1 is stored, then the task stops because 0.0.2 is too large
+      mock(app.config.cnpmcore, 'largePackageVersionSize', 100 * 1024 * 1024);
+      mock(app.config.cnpmcore, 'largePackageVersionUnpackedSize', 256 * 1024 * 1024);
+      mock(app.config.cnpmcore, 'largePackageVersionBlockThreshold', 0);
+      const stopped = await sync(['0.0.0', '0.0.1', '0.0.2'], ['0.0.1', '0.0.2']);
+      assert.deepEqual(stopped, { state: TaskState.Fail, versions: ['0.0.0', '0.0.1'] });
+
+      mock(app.config.cnpmcore, 'largePackageVersionUnpackedSize', 1024 * 1024 * 1024);
+      const full = await sync(['0.0.0', '0.0.1', '0.0.2']);
+      assert.deepEqual(full, { state: TaskState.Success, versions: ['0.0.0', '0.0.1', '0.0.2'] });
+    });
+
     it('should auto sync _npmUser property when it different', async () => {
       app.mockHttpclient('https://registry.npmjs.org/cnpmcore-test-sync-deprecated', 'GET', {
         data: '{"_id":"cnpmcore-test-sync-deprecated","_rev":"2-bc8b9a2f6532d1bb3f94eaa4e82dbfe0","name":"cnpmcore-test-sync-deprecated","dist-tags":{"latest":"0.0.0"},"versions":{"0.0.0":{"name":"cnpmcore-test-sync-deprecated","version":"0.0.0","description":"","main":"index.js","scripts":{},"author":"","license":"ISC","dependencies":{},"_id":"cnpmcore-test-sync-deprecated@0.0.0","_nodeVersion":"16.13.1","_npmVersion":"8.1.2","dist":{"integrity":"sha512-ptVWDP7Z39wOBk5EBwi2x8/SKZblEsVcdL0jjIsaI2KdLwVpRRRnezJSKpUsXr982nGf0j7nh6RcHSg4Wlu3AA==","shasum":"c73398ff6db39d138a56c04c7a90f35b70d7b78f","tarball":"https://registry.npmjs.org/cnpmcore-test-sync-deprecated/-/cnpmcore-test-sync-deprecated-0.0.0.tgz","fileCount":1,"unpackedSize":250,"signatures":[{"keyid":"SHA256:jl3bwswu80PjjokCgh0o2w5c2U4LhQAE57gj9cz1kzA","sig":"MEQCIFqvSEQ9eD3eZ09kfQOKO1j6LnjPeqAfbyYLWlEpxmJHAiAzD+2a4RHF8Vu5N+2wT4kagARnRb47FqpgD08elWVBgA=="}]},"_npmUser":{"name":"fengmk2","email":"fengmk2@gmail.com"},"directories":{},"maintainers":[{"name":"fengmk2","email":"fengmk2@gmail.com"}],"_npmOperationalInternal":{"host":"s3://npm-registry-packages","tmp":"tmp/cnpmcore-test-sync-deprecated_0.0.0_1639246164624_0.5739637441745657"},"_hasShrinkwrap":false,"deprecated":"only test for cnpmcore"}},"time":{"created":"2021-12-11T18:09:24.624Z","0.0.0":"2021-12-11T18:09:24.768Z","modified":"2022-04-12T06:56:55.617Z"},"maintainers":[{"name":"fengmk2","email":"fengmk2@gmail.com"}],"license":"ISC","readme":"ERROR: No README data found!","readmeFilename":""}',

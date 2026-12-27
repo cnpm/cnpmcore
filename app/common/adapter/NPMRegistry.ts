@@ -100,7 +100,7 @@ export class NPMRegistry {
         { skipDependencies: true, specificVersions: JSON.stringify(optionalConfig.specificVersions) },
         { headers: { authorization }, contentType: 'json' },
       );
-      return { ...response, data: { ...response.data, logId: response.data.id } };
+      return { ...response, data: { ...response.data, logId: response.data?.id } };
     }
     const url = `${this.registry}/${encodeURIComponent(fullname)}/sync?sync_upstream=true&nodeps=true`;
     return await this.requestJSON('PUT', url, undefined, { authorization });
