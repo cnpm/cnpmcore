@@ -51,6 +51,7 @@ export const cnpmcoreConfig: CnpmcoreConfig = {
     cnpmcore_admin: 'admin@cnpmjs.org',
   },
   enableWebAuthn: env('CNPMCORE_CONFIG_ENABLE_WEB_AUTHN', 'boolean', false),
+  enableTokenCidrWhitelist: env('CNPMCORE_CONFIG_ENABLE_TOKEN_CIDR_WHITELIST', 'boolean', false),
   enableCDN: false,
   cdnCacheControlHeader: 'public, max-age=300',
   cdnVaryHeader: 'Accept, Accept-Encoding',
@@ -98,9 +99,10 @@ export default function startConfig(appInfo: EggAppConfig): DefaultConfig {
   config.keys = env('CNPMCORE_EGG_KEYS', 'string', randomUUID());
   // Behind a reverse proxy, read the client ip from X-Forwarded-For. Set maxIpsCount to the number of
   // trusted proxies: with 0 the first address in the header wins, and clients can forge that one, so
-  // tokens with a cidr_whitelist are rejected.
-  config.proxy = env('CNPMCORE_EGG_PROXY', 'boolean', false);
-  config.maxIpsCount = env('CNPMCORE_EGG_MAX_IPS_COUNT', 'number', 0);
+  // enableTokenCidrWhitelist rejects every token with a cidr_whitelist.
+  // Without the variables both stay undefined, which keeps the values of egg or of a custom framework.
+  config.proxy = env('CNPMCORE_EGG_PROXY', 'boolean', undefined);
+  config.maxIpsCount = env('CNPMCORE_EGG_MAX_IPS_COUNT', 'number', undefined);
   config.cnpmcore = cnpmcoreConfig;
 
   // override config from framework / plugin

@@ -1,7 +1,8 @@
 import { Type, type Static } from '@eggjs/typebox-validate/typebox';
 import { HTTPContext, Context, HTTPBody, HTTPController, HTTPMethod, HTTPMethodEnum, HTTPParam, Inject } from 'egg';
-import { ForbiddenError, UnauthorizedError } from 'egg/errors';
+import { ForbiddenError, UnauthorizedError, UnprocessableEntityError } from 'egg/errors';
 
+import { parseCidr } from '../../common/CidrUtil.ts';
 import { TokenType, isGranularToken } from '../../core/entity/Token.ts';
 import type { AuthAdapter } from '../../infra/AuthAdapter.ts';
 import { AbstractController } from './AbstractController.ts';
@@ -9,23 +10,19 @@ import { AbstractController } from './AbstractController.ts';
 // Creating and viewing access tokens
 // https://docs.npmjs.com/creating-and-viewing-access-tokens#viewing-access-tokens
 
-// only allow 10 ip for now
-const CidrWhitelistRule = Type.Optional(
-  Type.Array(Type.String({ maxLength: 100, format: 'ip-or-cidr' }), { maxItems: 10 }),
-);
-
 const TokenOptionsRule = Type.Object({
   password: Type.String({ minLength: 8, maxLength: 100 }),
   readonly: Type.Optional(Type.Boolean()),
   automation: Type.Optional(Type.Boolean()),
-  cidr_whitelist: CidrWhitelistRule,
+  // only allow 10 ip for now
+  cidr_whitelist: Type.Optional(Type.Array(Type.String({ maxLength: 100 }), { maxItems: 10 })),
 });
 type TokenOptions = Static<typeof TokenOptionsRule>;
 
 const GranularTokenOptionsRule = Type.Object({
   automation: Type.Optional(Type.Boolean()),
   readonly: Type.Optional(Type.Boolean()),
-  cidr_whitelist: CidrWhitelistRule,
+  cidr_whitelist: Type.Optional(Type.Array(Type.String({ maxLength: 100 }), { maxItems: 10 })),
   name: Type.String({ maxLength: 255 }),
   description: Type.Optional(Type.String({ maxLength: 255 })),
   allowedScopes: Type.Optional(Type.Array(Type.String({ maxLength: 100 }), { maxItems: 50 })),
@@ -46,6 +43,7 @@ export class TokenController extends AbstractController {
   async createToken(@HTTPContext() ctx: Context, @HTTPBody() tokenOptions: TokenOptions) {
     const authorizedUser = await this.userRoleManager.requiredAuthorizedUser(ctx, 'setting');
     ctx.tValidate(TokenOptionsRule, tokenOptions);
+    this.validateCidrWhitelist(tokenOptions.cidr_whitelist);
 
     if (!this.userService.checkPassword(authorizedUser, tokenOptions.password)) {
       throw new UnauthorizedError('Invalid password');
@@ -126,6 +124,16 @@ export class TokenController extends AbstractController {
     return { objects, total: objects.length, urls: {} };
   }
 
+  private validateCidrWhitelist(cidrWhitelist: string[] = []) {
+    // a list that is not checked keeps accepting any value, as before enableTokenCidrWhitelist was added
+    if (!this.config.cnpmcore.enableTokenCidrWhitelist) return;
+    for (const entry of cidrWhitelist) {
+      if (!parseCidr(entry)) {
+        throw new UnprocessableEntityError(`cidr_whitelist: "${entry}" is not an IP address or a CIDR range`);
+      }
+    }
+  }
+
   private async ensureWebUser(ip = '') {
     const userRes = await this.authAdapter.ensureCurrentUser();
     if (!userRes?.name || !userRes?.email) {
@@ -151,6 +159,7 @@ export class TokenController extends AbstractController {
   // 3. Need to implement ensureCurrentUser method in AuthAdapter, or pass in this.user
   async createGranularToken(@HTTPContext() ctx: Context, @HTTPBody() tokenOptions: GranularTokenOptions) {
     ctx.tValidate(GranularTokenOptionsRule, tokenOptions);
+    this.validateCidrWhitelist(tokenOptions.cidr_whitelist);
     const user = await this.ensureWebUser(ctx.ip);
 
     // 生成 Token
