@@ -1871,6 +1871,42 @@ describe('test/core/service/PackageSyncerService/executeTask.test.ts', () => {
         assert.ok(log.includes(`${name} has been published to the self registry, skip sync ❌❌❌❌❌`));
       });
 
+      it('should skip a private package without registryId', async () => {
+        const name = 'cnpmcore-test-sync-deprecated';
+        mock(app.config.cnpmcore, 'allowPublishNonScopePackage', true);
+        await TestUtil.createPackage({ name, version: '9.9.9' });
+        await PackageModel.update({ scope: '', name }, { registryId: null });
+        const { registryId } = await registryManagerService.ensureDefaultRegistry();
+        app.mockHttpclient(`https://registry.npmjs.org/${name}`, 'GET', {
+          data: await TestUtil.readFixturesFile(`registry.npmjs.org/${name}.json`),
+        });
+        app.mockHttpclient(`https://registry.npmjs.org/${name}/-/${name}-0.0.0.tgz`, 'GET', {
+          data: await TestUtil.readFixturesFile('registry.npmjs.org/foobar/-/foobar-1.0.0.tgz'),
+        });
+
+        async function sync(options?: SyncPackageTaskOptions) {
+          await packageSyncerService.createTask(name, options);
+          const task = await packageSyncerService.findExecuteTask();
+          assert.ok(task);
+          await packageSyncerService.executeTask(task);
+          const { data } = await packageManagerService.listPackageFullManifests('', name);
+          const pkg = await PackageModel.findOne({ scope: '', name });
+          return { task, versions: Object.keys(data?.versions ?? {}), registryId: pkg?.registryId };
+        }
+
+        let { task, ...result } = await sync();
+        assert.equal(task.state, TaskState.Fail);
+        const stream = await packageSyncerService.findTaskLog(task);
+        assert.ok(stream);
+        assert.match(await TestUtil.readStreamToLog(stream), /has been published to the self registry, skip sync/);
+        assert.deepEqual(result, { versions: ['9.9.9'], registryId: null });
+
+        // the registry was given explicitly
+        ({ task, ...result } = await sync({ registryId }));
+        assert.equal(task.state, TaskState.Success);
+        assert.deepEqual(result, { versions: ['0.0.0'], registryId });
+      });
+
       it('should updated package manifests when version insert duplicated', async () => {
         // https://www.npmjs.com/package/@cnpmcore/test-sync-package-has-two-versions
         const name = '@cnpmcore/test-sync-package-has-two-versions';

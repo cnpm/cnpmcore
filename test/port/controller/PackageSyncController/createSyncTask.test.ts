@@ -4,6 +4,8 @@ import { setTimeout } from 'node:timers/promises';
 import { app, mock } from '@eggjs/mock/bootstrap';
 
 import { PackageSyncerService } from '../../../../app/core/service/PackageSyncerService.ts';
+import { RegistryManagerService } from '../../../../app/core/service/RegistryManagerService.ts';
+import { Package as PackageModel } from '../../../../app/repository/model/Package.ts';
 import { Task as TaskModel } from '../../../../app/repository/model/Task.ts';
 import { type TestUser, TestUtil } from '../../../../test/TestUtil.ts';
 
@@ -53,6 +55,30 @@ describe('test/port/controller/PackageSyncController/createSyncTask.test.ts', ()
         .expect(201);
       const res = await app.httpRequest().put(`/-/package/${pkg.name}/syncs`).expect(403);
       assert.ok(res.body.error === '[FORBIDDEN] Can\'t sync private package "@cnpm/koa"');
+    });
+
+    it('should only allow admin to sync a private package without registryId', async () => {
+      const registryManagerService = await app.getEggObject(RegistryManagerService);
+      const { registryId } = await registryManagerService.ensureDefaultRegistry();
+      const { pkg } = await TestUtil.createPackage({ name: '@cnpm/koa' });
+      const admin = await TestUtil.createAdmin();
+      async function sync(authorization: string, data: object) {
+        const req = app.httpRequest().put(`/-/package/${pkg.name}/syncs`).set('authorization', authorization);
+        const res = await req.send(data);
+        return res.body.error ?? res.status;
+      }
+      const forbidden = '[FORBIDDEN] Can\'t sync private package "@cnpm/koa"';
+      const where = { scope: '@cnpm', name: 'koa' };
+
+      await PackageModel.update(where, { registryId: null });
+      assert.equal(await sync('', { registryName: 'default' }), forbidden);
+      assert.equal(await sync(publisher.authorization, { registryName: 'default' }), forbidden);
+      assert.equal(await sync(admin.authorization, {}), forbidden);
+      assert.equal(await sync(admin.authorization, { registryName: 'default' }), 201);
+
+      // the package comes from the registry now
+      await PackageModel.update(where, { registryId });
+      assert.equal(await sync(publisher.authorization, { registryName: 'default' }), 201);
     });
 
     it('should 422 if specificVersions cannot parse or not valideted', async () => {
