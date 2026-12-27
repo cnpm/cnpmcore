@@ -85,6 +85,15 @@ export class UserRoleManager {
     return user;
   }
 
+  // Behind a proxy without a limit on the forwarded addresses, ctx.ip is the first one in the
+  // X-Forwarded-For header, which the client can set to any value.
+  private get isClientIpForgeable() {
+    // the deprecated maxProxyCount doesn't count: egg keeps one more address than it says, so a
+    // deployment that sets it to the number of proxies still takes an address from the client
+    const { proxy, maxIpsCount } = this.config;
+    return proxy && !(maxIpsCount > 0);
+  }
+
   // {
   //   'user-agent': 'npm/8.1.2 node/v16.13.1 darwin arm64 workspaces/false',
   //   'npm-command': 'adduser',
@@ -112,6 +121,18 @@ export class UserRoleManager {
       return null;
     }
 
+    // enforce optional CIDR allowlist before touching lastUsedAt (client IP from egg, respects config.proxy)
+    const { token } = authorizedUserAndToken;
+    if (this.config.cnpmcore.enableTokenCidrWhitelist) {
+      if (token.cidrWhitelist?.length && this.isClientIpForgeable) {
+        throw new ForbiddenError(
+          `Token "${token.tokenMark}" can't be used: the registry must set config.maxIpsCount to check its cidr_whitelist`,
+        );
+      }
+      if (!this.tokenService.checkCidrWhitelist(token, ctx.ip)) {
+        throw new ForbiddenError(`Token "${token.tokenMark}" is not allowed from ip "${ctx.ip}"`);
+      }
+    }
     // check token expired & set lastUsedAt
     await this.tokenService.checkTokenStatus(authorizedUserAndToken.token);
     this.currentAuthorizedToken = authorizedUserAndToken.token;
@@ -189,15 +210,39 @@ export class UserRoleManager {
     if (!authorizedUserAndToken) return false;
     const { user, token } = authorizedUserAndToken;
     if (token.isReadonly) return false;
-    return user.name in this.config.cnpmcore.admins;
+    return Object.hasOwn(this.config.cnpmcore.admins, user.name);
   }
 
-  // self scope + no team binding = everyone can read, returns false
-  // self scope + team binding = only team members can read, returns true
+  // Batch variant of checkReadAccess for listings: drops packages the caller cannot read
+  // instead of throwing. `hasTeamBound` is true when the result depends on the caller
+  // (any team-bound package was considered), so the response must not be cached publicly.
+  public async filterReadablePackages<T extends { packageId: string }>(
+    ctx: Context,
+    pkgs: T[],
+  ): Promise<{ readable: T[]; hasTeamBound: boolean }> {
+    // Like checkReadAccess, any team binding makes a package private, whatever its scope.
+    const boundIds = await this.teamRepository.listTeamBoundPackageIds(pkgs.map((pkg) => pkg.packageId));
+    if (boundIds.size === 0) return { readable: pkgs, hasTeamBound: false };
+
+    let accessibleIds = new Set<string>();
+    const userId = await this.getAuthorizedUserAndToken(ctx).then(
+      (authorized) => authorized?.user.userId,
+      // e.g. expired token: treat as anonymous for listing purposes
+      (err) => (err instanceof ForbiddenError || err instanceof UnauthorizedError ? undefined : Promise.reject(err)),
+    );
+    if (userId) {
+      if (await this.isAdmin(ctx)) return { readable: pkgs, hasTeamBound: true };
+      accessibleIds = await this.teamRepository.listAccessiblePackageIds([...boundIds], userId);
+    }
+    const readable = pkgs.filter((pkg) => !boundIds.has(pkg.packageId) || accessibleIds.has(pkg.packageId));
+    return { readable, hasTeamBound: true };
+  }
+
+  // no team binding = everyone can read, returns false
+  // team binding = only team members can read, returns true
   // returns true if package is team-bound (private cache needed)
   public async checkReadAccess(ctx: Context, scope: string, name: string): Promise<boolean> {
-    if (!scope || !this.config.cnpmcore.allowScopes.includes(scope)) return false;
-
+    // Authorize the package resolved by the database, including equivalent scope spellings.
     const pkg = await this.packageRepository.findPackage(scope, name);
     if (!pkg) return false; // let downstream throw 404
 

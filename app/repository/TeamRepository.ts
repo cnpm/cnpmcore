@@ -184,6 +184,16 @@ export class TeamRepository extends AbstractRepository {
     return new Set(models.map((m) => m.packageId));
   }
 
+  // Batch variant of hasPackageAccess: returns the subset of packageIds the user can access via team membership
+  async listAccessiblePackageIds(packageIds: string[], userId: string): Promise<Set<string>> {
+    if (packageIds.length === 0) return new Set();
+    const members = await this.TeamMember.find({ userId });
+    if (members.length === 0) return new Set();
+    const teamIds = members.map((m) => m.teamId);
+    const models = await this.TeamPackage.find({ packageId: { $in: packageIds }, teamId: { $in: teamIds } });
+    return new Set(models.map((m) => m.packageId));
+  }
+
   // No JOIN: step 1 find teamIds by packageId, step 2 check membership
   async hasPackageAccess(packageId: string, userId: string): Promise<boolean> {
     const teamPackages = await this.TeamPackage.find({ packageId });

@@ -3,7 +3,7 @@ import { readFile, stat } from 'node:fs/promises';
 
 import { JSONBuilder } from '@cnpmjs/packument';
 import { AccessLevel, Inject, SingletonProto, type EventBus } from 'egg';
-import { BadRequestError, ForbiddenError, NotFoundError } from 'egg/errors';
+import { BadRequestError, ConflictError, ForbiddenError, NotFoundError } from 'egg/errors';
 import npa from 'npm-package-arg';
 import pMap from 'p-map';
 import semver from 'semver';
@@ -12,6 +12,7 @@ import type { RequireAtLeastOne } from 'type-fest';
 import { AbstractService } from '../../common/AbstractService.ts';
 import {
   calculateIntegrity,
+  calculateShasum,
   type Integrity,
   detectInstallScript,
   formatTarball,
@@ -19,6 +20,7 @@ import {
   getScopeAndName,
   hasShrinkWrapInTgz,
 } from '../../common/PackageUtil.ts';
+import type { ChangeRepository } from '../../repository/ChangeRepository.ts';
 import type { DistRepository } from '../../repository/DistRepository.ts';
 import type {
   AbbreviatedPackageJSONType,
@@ -30,20 +32,24 @@ import type {
 } from '../../repository/PackageRepository.ts';
 import type { PackageVersionBlockRepository } from '../../repository/PackageVersionBlockRepository.ts';
 import type { PackageVersionDownloadRepository } from '../../repository/PackageVersionDownloadRepository.ts';
+import type { PackageVersionFileRepository } from '../../repository/PackageVersionFileRepository.ts';
 import { isDuplicateKeyError } from '../../repository/util/ErrorUtil.ts';
-import type { BugVersion } from '../entity/BugVersion.ts';
+import { Change } from '../entity/Change.ts';
 import type { Dist } from '../entity/Dist.ts';
+import { HookEvent } from '../entity/HookEvent.ts';
 import { Package } from '../entity/Package.ts';
 import { PackageTag } from '../entity/PackageTag.ts';
 import { PackageVersion } from '../entity/PackageVersion.ts';
 import { PackageVersionBlock, PACKAGE_VERSION_BLOCK_TYPE_BUFFER } from '../entity/PackageVersionBlock.ts';
 import type { Registry } from '../entity/Registry.ts';
+import { Task } from '../entity/Task.ts';
 import type { User } from '../entity/User.ts';
 import {
   PACKAGE_ADDED,
   PACKAGE_BLOCKED,
   PACKAGE_MAINTAINER_CHANGED,
   PACKAGE_MAINTAINER_REMOVED,
+  PACKAGE_MANIFESTS_RESET,
   PACKAGE_META_CHANGED,
   PACKAGE_TAG_ADDED,
   PACKAGE_TAG_CHANGED,
@@ -54,12 +60,40 @@ import {
   PACKAGE_VERSION_REMOVED,
 } from '../event/index.ts';
 import type { BugVersionService } from './BugVersionService.ts';
+import type { CacheService } from './CacheService.ts';
 import type { PackageVersionService } from './PackageVersionService.ts';
 import type { RegistryManagerService } from './RegistryManagerService.ts';
 
 const TOTAL = '@@TOTAL@@';
 const SCOPE_TOTAL_PREFIX = '@@SCOPE@@:';
 const DESCRIPTION_LIMIT = 1024 * 10;
+
+interface TarballDelete {
+  version: string;
+  rev: string;
+  packageVersionId: string;
+}
+
+// npm sends the packument _rev with every unpublish. A republish does not change it.
+function packumentRev(pkg: Package) {
+  return `${pkg.id}-${pkg.packageId}`;
+}
+
+function pendingUnpublish(pkg: Package) {
+  return { path: `/pending-unpublishes/${pkg.packageId}.json` };
+}
+
+interface ManifestResult<T> {
+  etag: string;
+  data: T;
+  bytes?: Buffer;
+  blockReason: string;
+}
+
+function serializeManifest<T>(data: T, blockReason: string): ManifestResult<T> {
+  const bytes = Buffer.from(JSON.stringify(data));
+  return { etag: `"${calculateShasum(bytes)}"`, data, bytes, blockReason };
+}
 
 export interface PublishPackageCmd {
   // maintainer: Maintainer;
@@ -105,7 +139,13 @@ export class PackageManagerService extends AbstractService {
   @Inject()
   private readonly packageVersionDownloadRepository: PackageVersionDownloadRepository;
   @Inject()
+  private readonly packageVersionFileRepository: PackageVersionFileRepository;
+  @Inject()
   private readonly bugVersionService: BugVersionService;
+  @Inject()
+  private readonly cacheService: CacheService;
+  @Inject()
+  private readonly changeRepository: ChangeRepository;
   @Inject()
   private readonly distRepository: DistRepository;
   @Inject()
@@ -128,6 +168,10 @@ export class PackageManagerService extends AbstractService {
     let pkg = await this.packageRepository.findPackage(cmd.scope, cmd.name);
     let isNewPackage = !pkg;
     if (pkg) {
+      const existingVersion = await this.packageRepository.findPackageVersion(pkg.packageId, cmd.version);
+      if (existingVersion) {
+        throw new ForbiddenError(`Can't modify pre-existing version: ${pkg.fullname}@${existingVersion.version}`);
+      }
       // update description
       // will read database twice to update description by model to entity and entity to model
       if (pkg.description !== cmd.description) {
@@ -154,14 +198,6 @@ export class PackageManagerService extends AbstractService {
       pkg.description = pkg.description.slice(0, DESCRIPTION_LIMIT);
     }
     await this.packageRepository.savePackage(pkg);
-    // create maintainer
-    await this.packageRepository.savePackageMaintainer(pkg.packageId, publisher.userId);
-
-    let pkgVersion = await this.packageRepository.findPackageVersion(pkg.packageId, cmd.version);
-    if (pkgVersion) {
-      throw new ForbiddenError(`Can't modify pre-existing version: ${pkg.fullname}@${pkgVersion.version}`);
-    }
-
     // make sure cmd.packageJson.readme is deleted
     if ('readme' in cmd.packageJson) {
       delete cmd.packageJson.readme;
@@ -279,7 +315,7 @@ export class PackageManagerService extends AbstractService {
     const manifestDistBytes = Buffer.from(JSON.stringify(cmd.packageJson));
     const manifestDistIntegrity = await calculateIntegrity(manifestDistBytes);
 
-    pkgVersion = PackageVersion.create({
+    const pkgVersion = PackageVersion.create({
       packageId: pkg.packageId,
       version: cmd.version,
       publishTime,
@@ -313,6 +349,7 @@ export class PackageManagerService extends AbstractService {
       }
       throw e;
     }
+    await this.packageRepository.savePackageMaintainer(pkg.packageId, publisher.userId);
     // dependency isolation (buffer) zone: hold a newly synced version invisible for a while
     // before it is auto-released. Decide first (pure), so PACKAGE_VERSION_ADDED is suppressed
     // — the event (and thus search index / changes stream / file sync) fires only when the
@@ -787,11 +824,13 @@ export class PackageManagerService extends AbstractService {
     return await this.distRepository.downloadDist(packageVersion.tarDist);
   }
 
-  public plusPackageVersionCounter(fullname: string, version: string) {
+  // excludeFromAggregates: team-private package downloads are not added to the public total/scope counters
+  public plusPackageVersionCounter(fullname: string, version: string, excludeFromAggregates = false) {
     // set counter + 1, schedule will store them into database
     const counters: Record<string, Record<string, number>> = PackageManagerService.downloadCounters;
     if (!counters[fullname]) counters[fullname] = {};
     counters[fullname][version] = (counters[fullname][version] || 0) + 1;
+    if (excludeFromAggregates) return;
     // Total
     const ALL = '*';
     if (!counters[TOTAL]) counters[TOTAL] = {};
@@ -903,17 +942,18 @@ export class PackageManagerService extends AbstractService {
   public async savePackageReadme(pkg: Package, readmeFile: string) {
     if (!pkg.manifestsDist) return;
 
+    // The latest-tag event can finish extracting the README after unpublish.
     const readme = await readFile(readmeFile, 'utf8');
 
     if (this.config.cnpmcore.experimental.enableJSONBuilder) {
       const fullManifestsBuilder = await this.distRepository.readDistBytesToJSONBuilder(pkg.manifestsDist);
-      if (!fullManifestsBuilder) return;
+      if (!fullManifestsBuilder || fullManifestsBuilder.hasIn(['time', 'unpublished'])) return;
 
       fullManifestsBuilder.setIn(['readme'], readme);
       await this._updatePackageManifestsToDistsWithBuilder(pkg, fullManifestsBuilder, undefined);
     } else {
       const fullManifests = await this.distRepository.readDistBytesToJSON<PackageManifestType>(pkg.manifestsDist);
-      if (!fullManifests) return;
+      if (!fullManifests || fullManifests.time?.unpublished) return;
 
       fullManifests.readme = readme;
       await this._updatePackageManifestsToDists(pkg, fullManifests, null);
@@ -926,15 +966,31 @@ export class PackageManagerService extends AbstractService {
     );
   }
 
-  private async _removePackageVersionAndDist(pkgVersion: PackageVersion) {
-    // remove nfs dists
-    await Promise.all([
-      this.distRepository.destroyDist(pkgVersion.abbreviatedDist),
-      this.distRepository.destroyDist(pkgVersion.manifestDist),
-      this.distRepository.destroyDist(pkgVersion.readmeDist),
-      this.distRepository.destroyDist(pkgVersion.tarDist),
-    ]);
+  private async _removePackageVersionAndDist(pkg: Package, version: string, pkgVersion: PackageVersion | null) {
+    // A storage object can outlive its version or dist row. Derive paths only for valid versions.
+    const paths = new Set(semver.valid(version) ? pkg.versionDistPaths(version) : []);
+    if (pkgVersion) {
+      for (const dist of [
+        pkgVersion.abbreviatedDist,
+        pkgVersion.manifestDist,
+        pkgVersion.readmeDist,
+        pkgVersion.tarDist,
+      ]) {
+        if (dist?.path) paths.add(dist.path);
+      }
+    }
+    await Promise.all(Array.from(paths, (path) => this.distRepository.destroyDist({ path })));
+    if (!pkgVersion) return;
+
+    // Keep the file records until every object has been removed so a failed unpublish can be retried.
+    const fileDistIds = await this.packageVersionFileRepository.listPackageVersionFileDistIds(
+      pkgVersion.packageVersionId,
+    );
+    for await (const dists of this.packageVersionFileRepository.listFileDists(fileDistIds)) {
+      await pMap(dists, (dist) => this.distRepository.destroyDist(dist), { concurrency: 8 });
+    }
     // remove from repository
+    await this.packageVersionFileRepository.removePackageVersionFiles(pkgVersion.packageVersionId, fileDistIds);
     await this.packageRepository.removePackageVersion(pkgVersion);
     this.logger.info(
       '[packageManagerService.removePackageVersionAndDist:success] packageVersionId: %s',
@@ -942,42 +998,157 @@ export class PackageManagerService extends AbstractService {
     );
   }
 
-  public async unpublishPackage(pkg: Package) {
-    const pkgVersions = await this.packageRepository.listPackageVersions(pkg.packageId);
-    // already unpublished
-    if (pkgVersions.length === 0) {
-      this.logger.info(`[packageManagerService.unpublishPackage:skip] ${pkg.packageId} already unpublished`);
-      return;
+  private async _readManifestForUnpublish(dist?: Pick<Dist, 'path'>, knownVersions?: Set<string>) {
+    if (!dist?.path) return;
+    try {
+      const bytes = await this.distRepository.readDistBytesToBuffer(dist);
+      if (!bytes?.length) return;
+      const manifest = JSON.parse(bytes.toString()) as PackageManifestType & {
+        changeId?: string;
+        tarball?: TarballDelete;
+      };
+      for (const version of Object.keys(manifest?.versions ?? {})) knownVersions?.add(version);
+      if (manifest?.time?.unpublished) {
+        const { time, changeId, tarball } = manifest;
+        return { time, bytes, changeId, tarball };
+      }
+    } catch (err) {
+      // A missing or invalid manifest must not prevent removal of the remaining files.
+      if (err.status === 404 || err.code === 'ENOENT') return;
+      if (!(err instanceof SyntaxError)) throw err;
+      this.logger.warn('[packageManagerService.unpublishPackage] Cannot read %s: %s', dist.path, err.message);
     }
-    for (const pkgVersion of pkgVersions) {
-      await this._removePackageVersionAndDist(pkgVersion);
+  }
+
+  public async resumeTarballUnpublish(pkg: Package, version: string, rev: string) {
+    const versions = await this.packageRepository.listPackageVersionNames(pkg.packageId);
+    if (versions.length > 0 && rev === packumentRev(pkg)) return false;
+    const pending = await this._readManifestForUnpublish(pendingUnpublish(pkg));
+    const tarball = pending?.tarball;
+    if (tarball?.version !== version || tarball.rev !== rev) return false;
+    if (versions.length > 0) {
+      // The first attempt can also fail before it removes the version.
+      const current = await this.packageRepository.findPackageVersion(pkg.packageId, version);
+      if (!current || current.packageVersionId === tarball.packageVersionId) return false;
+      throw new ConflictError(`${pkg.fullname}@${version} has been republished`);
     }
-    // set unpublished dist to package's manifestDist and abbreviatedDist
-    const unpublishedInfo = {
-      _id: pkg.fullname,
-      name: pkg.fullname,
-      time: {
-        created: pkg.createdAt,
-        modified: pkg.updatedAt,
-        unpublished: new Date(),
-      },
-      // keep this property exists for forward compatibility
-      // https://github.com/cnpm/cnpmjs.org/blob/ad622d55e384743b48e79bb6aec574a7f354ee9f/controllers/sync_module_worker.js#L828
-      'dist-tags': {},
+    await this.unpublishPackage(pkg);
+    return true;
+  }
+
+  public async unpublishPackage(pkg: Package, tarball?: TarballDelete) {
+    const versions = await this.packageRepository.listPackageVersionNames(pkg.packageId);
+    const tags = await this.packageRepository.listPackageTags(pkg.packageId);
+    // A previous attempt may have deleted the rows before replacing both manifests.
+    const knownVersions = new Set(versions);
+    for (const tag of tags) knownVersions.add(tag.version);
+    const full = await this._readManifestForUnpublish(pkg.manifestsDist, knownVersions);
+    const abbreviated = await this._readManifestForUnpublish(pkg.abbreviatedsDist, knownVersions);
+
+    // Either surviving manifest can repair the other. A pending operation takes precedence
+    // because the worker may have stopped between writing the manifests and recording the change.
+    // While versions exist, a marker can only be left over from an earlier operation.
+    const pending = pendingUnpublish(pkg);
+    const previous = versions.length === 0 ? await this._readManifestForUnpublish(pending) : undefined;
+    const completed = versions.length === 0 && !previous ? (full ?? abbreviated) : undefined;
+    const originalTime = previous?.time ?? completed?.time;
+    const time = {
+      created: originalTime?.created ?? pkg.createdAt,
+      modified: originalTime?.modified ?? pkg.updatedAt,
+      unpublished: originalTime?.unpublished ?? new Date(),
     };
-    await this._mergeManifestDist(
-      // oxlint-disable-next-line typescript-eslint/no-non-null-assertion
-      pkg.manifestsDist!,
-      undefined,
-      unpublishedInfo,
-    );
-    await this._mergeManifestDist(
-      // oxlint-disable-next-line typescript-eslint/no-non-null-assertion
-      pkg.abbreviatedsDist!,
-      undefined,
-      unpublishedInfo,
-    );
-    this.eventBus.emit(PACKAGE_UNPUBLISHED, pkg.fullname);
+    let change: Change | undefined;
+    if (!completed) {
+      change = Change.create({ type: PACKAGE_UNPUBLISHED, targetName: pkg.fullname, data: {} });
+      if (previous?.changeId) {
+        change.changeId = previous.changeId;
+      } else {
+        // Save the marker before removing anything, so that a retry can finish from any point.
+        const marker = { time, changeId: change.changeId, tarball };
+        await this.distRepository.saveDist(pending, Buffer.from(JSON.stringify(marker)));
+      }
+    }
+
+    for (const version of knownVersions) {
+      const pkgVersion = await this.packageRepository.findPackageVersion(pkg.packageId, version);
+      await this._removePackageVersionAndDist(pkg, version, pkgVersion);
+    }
+    await this.packageRepository.removeUnpublishedPackageMetadata(pkg.packageId);
+    await this._saveEmptyManifests(pkg, time, { force: !!change, full: full?.bytes, abbreviated: abbreviated?.bytes });
+    if (change) {
+      await this._finishUnpublish(pkg, change);
+    } else {
+      await this.cacheService.removeCache(pkg.fullname);
+      this.logger.info(`[packageManagerService.unpublishPackage:skip] ${pkg.packageId} already unpublished`);
+    }
+    return versions.length;
+  }
+
+  // forceSyncHistory removes the last version and then publishes it again. Keep the tags, and don't
+  // mark the package as unpublished: a downstream registry that syncs it now would remove it, and
+  // a later unpublish would look completed if the replacement fails.
+  private async _removeLastVersionForReplacement(pkg: Package, pkgVersion: PackageVersion) {
+    // A marker left over from an earlier unpublish must not pass for the next one.
+    await this.distRepository.destroyDist(pendingUnpublish(pkg));
+    await this._removePackageVersionAndDist(pkg, pkgVersion.version, pkgVersion);
+    await this._saveEmptyManifests(pkg, { created: pkg.createdAt, modified: pkg.updatedAt }, { force: true });
+    // A sync task holds its events until it ends, also when it fails. Until then the cached manifests
+    // keep installs working while the versions are downloaded again.
+    this.eventBus.emit(PACKAGE_MANIFESTS_RESET, pkg.fullname);
+  }
+
+  private async _saveEmptyManifests(
+    pkg: Package,
+    time: PackageManifestType['time'],
+    { force, full, abbreviated }: { force: boolean; full?: Buffer; abbreviated?: Buffer },
+  ) {
+    // keep dist-tags for forward compatibility
+    // https://github.com/cnpm/cnpmjs.org/blob/ad622d55e384743b48e79bb6aec574a7f354ee9f/controllers/sync_module_worker.js#L828
+    const bytes = Buffer.from(JSON.stringify({ _id: pkg.fullname, name: pkg.fullname, time, 'dist-tags': {} }));
+    const info = { size: bytes.length, ...(await calculateIntegrity(bytes)) };
+    const descriptionChanged = !!pkg.description;
+    pkg.description = '';
+    if (!pkg.manifestsDist?.path) pkg.manifestsDist = pkg.createFullManifests(info);
+    if (!pkg.abbreviatedsDist?.path) pkg.abbreviatedsDist = pkg.createAbbreviatedManifests(info);
+    for (const [dist, manifest] of [
+      [pkg.manifestsDist, full],
+      [pkg.abbreviatedsDist, abbreviated],
+    ] as const) {
+      const isFull = dist === pkg.manifestsDist;
+      if (!manifest?.equals(bytes)) await this.distRepository.saveDist(dist, bytes);
+      const matches = dist.size === info.size && dist.shasum === info.shasum && dist.integrity === info.integrity;
+      if (!force && dist.id && matches && !(isFull && descriptionChanged)) continue;
+      Object.assign(dist, info);
+      await this.packageRepository.savePackageDist(pkg, isFull);
+    }
+  }
+
+  private async _finishUnpublish(pkg: Package, change: Change) {
+    try {
+      await this.cacheService.removeCache(pkg.fullname);
+    } catch (err) {
+      // The event handler clears the cache too.
+      this.logger.warn(
+        '[packageManagerService.unpublishPackage] Cache cleanup failed for %s: %s',
+        pkg.fullname,
+        err.message,
+      );
+    }
+    const hookTask = this.config.cnpmcore.hookEnable
+      ? Task.createCreateHookTask(HookEvent.createUnpublishEvent(pkg.fullname, change.changeId))
+      : undefined;
+    const added = await this.changeRepository.addChangeOnce(change, hookTask);
+    // An earlier attempt may have stopped before the search index and cache listeners ran, and they
+    // can run again. Only the webhook must not be sent twice.
+    this.eventBus.emit(PACKAGE_UNPUBLISHED, pkg.fullname, { hookTask: added ? hookTask : undefined });
+    // Storage may finish the delete even if the response is lost. A surviving marker
+    // will reuse the committed change ID on the next attempt.
+    const pending = pendingUnpublish(pkg);
+    try {
+      await this.distRepository.destroyDist(pending);
+    } catch (err) {
+      this.logger.warn('[packageManagerService.unpublishPackage] Cannot clear %s: %s', pending.path, err.message);
+    }
     this.logger.info(
       '[packageManagerService.unpublishPackage:success] packageId: %s, fullname: %s',
       pkg.packageId,
@@ -990,15 +1161,21 @@ export class PackageManagerService extends AbstractService {
     pkgVersion: PackageVersion,
     skipRefreshPackageManifests = false,
     skipChangeEvent = false,
+    tarballRev?: string,
   ) {
     const currentVersions = await this.packageRepository.listPackageVersionNames(pkg.packageId);
     // only one version, unpublish the package
     if (currentVersions.length === 1 && currentVersions[0] === pkgVersion.version) {
-      await this.unpublishPackage(pkg);
+      if (skipChangeEvent) {
+        await this._removeLastVersionForReplacement(pkg, pkgVersion);
+        return;
+      }
+      const { version, packageVersionId } = pkgVersion;
+      await this.unpublishPackage(pkg, tarballRev ? { version, rev: tarballRev, packageVersionId } : undefined);
       return;
     }
     // remove version & update tags
-    await this._removePackageVersionAndDist(pkgVersion);
+    await this._removePackageVersionAndDist(pkg, pkgVersion.version, pkgVersion);
     const versions = await this.packageRepository.listPackageVersionNames(pkg.packageId);
     if (versions.length > 0) {
       let updateTag: string | undefined;
@@ -1263,7 +1440,8 @@ export class PackageManagerService extends AbstractService {
 
     if (refreshAttr === 'maintainers') {
       const fullManifests = await this.distRepository.readDistBytesToJSON<PackageManifestType>(pkg.manifestsDist!);
-      if (fullManifests) {
+      // keep maintainers out of an unpublished package, older downstream registries don't remove it otherwise
+      if (fullManifests && !fullManifests.time?.unpublished) {
         const maintainers = await this.maintainers(pkg);
         fullManifests.maintainers = maintainers;
         await this._updatePackageManifestsToDists(pkg, fullManifests, null);
@@ -1288,7 +1466,7 @@ export class PackageManagerService extends AbstractService {
   ) {
     if (refreshAttr === 'maintainers') {
       const fullManifestsBuilder = await this.distRepository.readDistBytesToJSONBuilder(pkg.manifestsDist!);
-      if (fullManifestsBuilder) {
+      if (fullManifestsBuilder && !fullManifestsBuilder.hasIn(['time', 'unpublished'])) {
         const maintainers = await this.maintainers(pkg);
         fullManifestsBuilder.setIn(['maintainers'], maintainers);
         await this._updatePackageManifestsToDistsWithBuilder(pkg, fullManifestsBuilder, undefined);
@@ -1398,13 +1576,10 @@ export class PackageManagerService extends AbstractService {
     abbreviatedManifestsBuilder.setIn(['dist-tags'], distTags);
   }
 
-  private async _mergeManifestDist(manifestDist: Dist, mergeData?: unknown, replaceData?: unknown) {
-    let manifest = await this.distRepository.readDistBytesToJSON<PackageManifestType>(manifestDist);
+  private async _mergeManifestDist(manifestDist: Dist, mergeData: unknown) {
+    const manifest = await this.distRepository.readDistBytesToJSON<PackageManifestType>(manifestDist);
     if (mergeData && manifest) {
       Object.assign(manifest, mergeData);
-    }
-    if (replaceData) {
-      manifest = replaceData as PackageManifestType;
     }
     const manifestBytes = Buffer.from(JSON.stringify(manifest));
     const manifestIntegrity = await calculateIntegrity(manifestBytes);
@@ -1510,163 +1685,96 @@ export class PackageManagerService extends AbstractService {
     name: string,
     isFullManifests: boolean,
     isSync: boolean,
-  ) {
-    let etag = '';
-    let blockReason = '';
+  ): Promise<ManifestResult<T | null>> {
     const pkg = await this.packageRepository.findPackage(scope, name);
     if (!pkg) {
-      return { etag, data: null, blockReason };
+      return { etag: '', data: null, blockReason: '' };
     }
 
     const registry = await this.getSourceRegistry(pkg);
-
     const block = await this.packageVersionBlockRepository.findPackageBlock(pkg.packageId);
-    if (block) {
-      blockReason = block.reason;
-    }
-
-    let bugVersion: BugVersion | undefined;
-    // sync mode response no bug version fixed
-    if (!isSync) {
-      bugVersion = await this.bugVersionService.getBugVersion();
-    }
+    const blockReason = block?.reason ?? '';
+    const bugVersion = isSync ? undefined : await this.bugVersionService.getBugVersion();
     const fullname = getFullname(scope, name);
 
-    let dist = isFullManifests ? pkg.manifestsDist : pkg.abbreviatedsDist;
-    // read from dist
+    const dist = isFullManifests ? pkg.manifestsDist : pkg.abbreviatedsDist;
     if (dist?.distId) {
-      etag = `"${dist.shasum}"`;
       const data = (await this.distRepository.readDistBytesToJSON(dist)) as T;
-      let needCalculateIntegrity = false;
+      let changed = false;
       if (bugVersion) {
         const fixedVersions = await this.bugVersionService.fixPackageBugVersions(bugVersion, fullname, data);
-        if (fixedVersions.length > 0) {
-          // calculate integrity after fix bug version
-          needCalculateIntegrity = true;
-        }
+        changed = fixedVersions.length > 0;
       }
-      // set _source_registry_name in full manifestDist
       if (registry?.name && data._source_registry_name !== registry.name) {
         data._source_registry_name = registry.name;
-        // calculate integrity after set _source_registry_name
-        needCalculateIntegrity = true;
+        changed = true;
       }
 
-      if (needCalculateIntegrity) {
-        const distBytes = Buffer.from(JSON.stringify(data));
-        const distIntegrity = await calculateIntegrity(distBytes);
-        etag = `"${distIntegrity.shasum}"`;
+      if (changed) {
+        return serializeManifest(data, blockReason);
       }
-      return { etag, data, blockReason };
+      return { etag: `"${dist.shasum}"`, data, blockReason };
     }
 
-    // read from database then update to dist, the next time will read from dist
-    const fullManifests = isFullManifests ? await this._listPackageFullManifests(pkg) : null;
-    const abbreviatedManifests = isFullManifests ? null : await this._listPackageAbbreviatedManifests(pkg);
-    if (!fullManifests && !abbreviatedManifests) {
-      // not exists
-      return { etag, data: null, blockReason };
+    const data = (await this._rebuildPackageManifest(pkg, isFullManifests)) as T | null;
+    if (!data) {
+      return { etag: '', data: null, blockReason };
     }
 
-    // update to dist, the next time will read from dist
-    await this._updatePackageManifestsToDists(pkg, fullManifests, abbreviatedManifests);
-    const manifests = (fullManifests || abbreviatedManifests) as T;
+    let etag = '';
     if (bugVersion) {
-      const fixedVersions = await this.bugVersionService.fixPackageBugVersions(bugVersion, fullname, manifests);
+      const fixedVersions = await this.bugVersionService.fixPackageBugVersions(bugVersion, fullname, data);
       if (fixedVersions.length > 0) {
-        // calculate integrity after fix bug version
-        const distBytes = Buffer.from(JSON.stringify(manifests));
-        const distIntegrity = await calculateIntegrity(distBytes);
-        etag = `"${distIntegrity.shasum}"`;
+        return serializeManifest(data, blockReason);
       }
     } else {
-      dist = isFullManifests ? pkg.manifestsDist : pkg.abbreviatedsDist;
-      etag = `"${dist!.shasum}"`;
+      const savedDist = isFullManifests ? pkg.manifestsDist : pkg.abbreviatedsDist;
+      etag = `"${savedDist!.shasum}"`;
     }
-    return { etag, data: manifests, blockReason };
+    return { etag, data, blockReason };
   }
 
   private async _listPackageFullOrAbbreviatedManifestsBuffer(scope: string, name: string, isFullManifests: boolean) {
-    let etag = '';
-    let blockReason = '';
     const pkg = await this.packageRepository.findPackage(scope, name);
     if (!pkg) {
-      return { etag, data: null, blockReason };
+      return { etag: '', data: null, blockReason: '' };
     }
 
     const block = await this.packageVersionBlockRepository.findPackageBlock(pkg.packageId);
-    if (block) {
-      blockReason = block.reason;
-    }
-
-    // let bugVersion: BugVersion | undefined;
-    // // sync mode response no bug version fixed
-    // if (!isSync) {
-    //   bugVersion = await this.bugVersionService.getBugVersion();
-    // }
-    // const fullname = getFullname(scope, name);
-
-    let dist = isFullManifests ? pkg.manifestsDist : pkg.abbreviatedsDist;
-    // read from dist
+    const blockReason = block?.reason ?? '';
+    const dist = isFullManifests ? pkg.manifestsDist : pkg.abbreviatedsDist;
     if (dist?.distId) {
-      etag = `"${dist.shasum}"`;
       const builder = await this.distRepository.readDistBytesToJSONBuilder(dist);
       if (!builder) {
         this.logger.warn('[PackageManagerService] dist: %s not found', dist.distId);
-        return { etag, data: null, blockReason };
+        return { etag: `"${dist.shasum}"`, data: null, blockReason };
       }
-      let needCalculateIntegrity = false;
-      // set _source_registry_name in full manifestDist
-      const registry = await this.getSourceRegistry(pkg);
-      if (registry?.name && builder.getIn<string>(['_source_registry_name']) !== registry.name) {
-        builder.setIn(['_source_registry_name'], registry.name);
-        // calculate integrity after set _source_registry_name
-        needCalculateIntegrity = true;
+      const registryName = (await this.getSourceRegistry(pkg))?.name;
+      const registryChanged = registryName && builder.getIn<string>(['_source_registry_name']) !== registryName;
+      if (registryChanged) {
+        builder.setIn(['_source_registry_name'], registryName);
       }
-      // TODO: support bug version with builder
-      // if (bugVersion) {
-      //   const fixedVersions = await this.bugVersionService.fixPackageBugVersions(bugVersion, fullname, data.versions);
-      //   if (fixedVersions.length > 0) {
-      //     // calculate integrity after fix bug version
-      //     needCalculateIntegrity = true;
-      //   }
-      // }
       const data = builder.build();
-      if (needCalculateIntegrity) {
-        const distIntegrity = await calculateIntegrity(data);
-        etag = `"${distIntegrity.shasum}"`;
-      }
-      return { etag, data, blockReason };
+      const shasum = registryChanged ? calculateShasum(data) : dist.shasum;
+      return { etag: `"${shasum}"`, data, blockReason };
     }
 
-    // read from database then update to dist, the next time will read from dist
-    const fullManifests = isFullManifests ? await this._listPackageFullManifests(pkg) : null;
-    const abbreviatedManifests = isFullManifests ? null : await this._listPackageAbbreviatedManifests(pkg);
-    if (!fullManifests && !abbreviatedManifests) {
-      // not exists
-      return { etag, data: null, blockReason };
+    const manifests = await this._rebuildPackageManifest(pkg, isFullManifests);
+    if (!manifests) {
+      return { etag: '', data: null, blockReason };
     }
 
-    // update to dist, the next time will read from dist
-    await this._updatePackageManifestsToDists(pkg, fullManifests, abbreviatedManifests);
-    const manifests = fullManifests || abbreviatedManifests;
-    dist = isFullManifests ? pkg.manifestsDist : pkg.abbreviatedsDist;
-    etag = `"${dist!.shasum}"`;
-    // TODO: support bug version with builder
-    // if (bugVersion) {
-    //   const fixedVersions = await this.bugVersionService.fixPackageBugVersions(
-    //     bugVersion,
-    //     fullname,
-    //     manifests as any,
-    //   );
-    //   if (fixedVersions.length > 0) {
-    //     // calculate integrity after fix bug version
-    //     const distBytes = Buffer.from(JSON.stringify(manifests));
-    //     const distIntegrity = await calculateIntegrity(distBytes);
-    //     etag = `"${distIntegrity.shasum}"`;
-    //   }
-    // }
-    return { etag, data: Buffer.from(JSON.stringify(manifests)), blockReason };
+    const savedDist = isFullManifests ? pkg.manifestsDist : pkg.abbreviatedsDist;
+    return { etag: `"${savedDist!.shasum}"`, data: Buffer.from(JSON.stringify(manifests)), blockReason };
+  }
+
+  private async _rebuildPackageManifest(pkg: Package, isFullManifests: boolean) {
+    const full = isFullManifests ? await this._listPackageFullManifests(pkg) : null;
+    const abbreviated = isFullManifests ? null : await this._listPackageAbbreviatedManifests(pkg);
+    if (!full && !abbreviated) return null;
+
+    await this._updatePackageManifestsToDists(pkg, full, abbreviated);
+    return full ?? abbreviated;
   }
 
   async maintainers(pkg: Package): Promise<AuthorType[]> {
@@ -1701,7 +1809,7 @@ export class PackageManagerService extends AbstractService {
     // https://github.com/npm/registry/blob/master/docs/responses/package-metadata.md#full-metadata-format
     const data: PackageManifestType = {
       _id: `${pkg.fullname}`,
-      _rev: `${pkg.id}-${pkg.packageId}`,
+      _rev: packumentRev(pkg),
       'dist-tags': distTags,
       // the package name
       name: pkg.fullname,

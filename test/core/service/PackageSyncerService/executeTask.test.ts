@@ -5,11 +5,16 @@ import { app, mock } from '@eggjs/mock/bootstrap';
 
 import { NFSAdapter } from '../../../../app/common/adapter/NFSAdapter.ts';
 import { NPMRegistry } from '../../../../app/common/adapter/NPMRegistry.ts';
+import { SyncMode } from '../../../../app/common/constants.ts';
 import { RegistryType } from '../../../../app/common/enum/Registry.ts';
 import { TaskState, TaskType } from '../../../../app/common/enum/Task.ts';
 import { getScopeAndName } from '../../../../app/common/PackageUtil.ts';
+import { PackageTag } from '../../../../app/core/entity/PackageTag.ts';
+import { PackageVersionManifest } from '../../../../app/core/entity/PackageVersionManifest.ts';
 import type { Registry } from '../../../../app/core/entity/Registry.ts';
 import { type CreateHookTask, Task as TaskEntity } from '../../../../app/core/entity/Task.ts';
+import { PACKAGE_UNPUBLISHED, PACKAGE_VERSION_ADDED } from '../../../../app/core/event/index.ts';
+import { CacheService } from '../../../../app/core/service/CacheService.ts';
 import { PackageManagerService } from '../../../../app/core/service/PackageManagerService.ts';
 import { PackageSyncerService } from '../../../../app/core/service/PackageSyncerService.ts';
 import { PackageVersionFileService } from '../../../../app/core/service/PackageVersionFileService.ts';
@@ -18,6 +23,7 @@ import { ScopeManagerService } from '../../../../app/core/service/ScopeManagerSe
 import { TaskService } from '../../../../app/core/service/TaskService.ts';
 import { UserService } from '../../../../app/core/service/UserService.ts';
 import { ChangeRepository } from '../../../../app/repository/ChangeRepository.ts';
+import { Change } from '../../../../app/repository/model/Change.ts';
 import { HistoryTask as HistoryTaskModel } from '../../../../app/repository/model/HistoryTask.ts';
 import { Package as PackageModel } from '../../../../app/repository/model/Package.ts';
 import { PackageVersion } from '../../../../app/repository/model/PackageVersion.ts';
@@ -49,6 +55,160 @@ describe('test/core/service/PackageSyncerService/executeTask.test.ts', () => {
   });
 
   describe('executeTask()', () => {
+    for (const usePackument of [false, true]) {
+      it(`should not announce a forceSyncHistory replacement as unpublished (packument: ${usePackument})`, async () => {
+        mock(app.config.cnpmcore.experimental, 'syncPackageWithPackument', usePackument);
+        const data = await TestUtil.readFixturesJSONFile('registry.npmjs.org/foobar.json');
+        delete data.versions['1.0.0'];
+        const tarball = data.versions['1.1.0'].dist.tarball;
+        app.mockHttpclient('https://registry.npmjs.org/foobar', 'GET', { data });
+        app.mockHttpclient(tarball, 'GET', {
+          data: await TestUtil.readFixturesFile('registry.npmjs.org/foobar/-/foobar-1.1.0.tgz'),
+        });
+
+        const waiter = await app.getEventWaiter();
+        async function sync(forceSyncHistory: boolean) {
+          await packageSyncerService.createTask('foobar', { skipDependencies: true, forceSyncHistory });
+          const task = await packageSyncerService.findExecuteTask();
+          assert.ok(task);
+          const added = waiter.await(PACKAGE_VERSION_ADDED);
+          await packageSyncerService.executeTask(task);
+          const manifests = await packageManagerService.listPackageFullManifests('', 'foobar');
+          assert.equal(manifests.data?.['dist-tags'].latest, '1.1.0');
+          assert.deepEqual(Object.keys(manifests.data?.versions ?? {}), ['1.1.0']);
+          await added;
+        }
+
+        async function versionChanges() {
+          const { body } = await app.httpRequest().get('/_changes').expect(200);
+          const changes: { id: string; type: string }[] = body.results;
+          return changes
+            .filter(({ id }) => id === 'foobar')
+            .map(({ type }) => type)
+            .filter((type) => type === PACKAGE_VERSION_ADDED || type === PACKAGE_UNPUBLISHED);
+        }
+
+        await sync(false);
+        const cachedVersions = async () => {
+          const { body } = await app.httpRequest().get('/foobar').expect(200);
+          await app.backgroundTasksFinished();
+          return Object.keys(body.versions ?? {});
+        };
+        assert.deepEqual(await cachedVersions(), ['1.1.0']);
+        // Keep the replacement download on hold until clients have read the feed and the manifest.
+        let duringDownload: string[] = [];
+        let installable: string[] = [];
+        const client = packageSyncerService['httpClient'];
+        const request = client.request.bind(client);
+        mock(client, 'request', async (...args: Parameters<typeof request>) => {
+          if (args[0] === tarball) {
+            duringDownload = await versionChanges();
+            installable = await cachedVersions();
+          }
+          return request(...args);
+        });
+        await sync(true);
+        assert.deepEqual(installable, ['1.1.0']);
+        assert.deepEqual(await cachedVersions(), ['1.1.0']);
+        assert.deepEqual(duringDownload, [PACKAGE_VERSION_ADDED]);
+        assert.deepEqual(await versionChanges(), [PACKAGE_VERSION_ADDED, PACKAGE_VERSION_ADDED]);
+      });
+
+      it(`should announce the removal if forceSyncHistory could not replace the versions (packument: ${usePackument})`, async () => {
+        mock(app.config.cnpmcore.experimental, 'syncPackageWithPackument', usePackument);
+        const data = await TestUtil.readFixturesJSONFile('registry.npmjs.org/foobar.json');
+        delete data.versions['1.0.0'];
+        const tarball = data.versions['1.1.0'].dist.tarball;
+        async function sync(forceSyncHistory = false) {
+          await packageSyncerService.createTask('foobar', { skipDependencies: true, forceSyncHistory });
+          const task = await packageSyncerService.findExecuteTask();
+          assert.ok(task);
+          await packageSyncerService.executeTask(task);
+        }
+        const countUnpublished = async () =>
+          (await Change.find({ targetName: 'foobar', type: PACKAGE_UNPUBLISHED })).length;
+
+        app.mockHttpclient('https://registry.npmjs.org/foobar', 'GET', { data, persist: false, repeats: 2 });
+        app.mockHttpclient(tarball, 'GET', {
+          data: await TestUtil.readFixturesFile('registry.npmjs.org/foobar/-/foobar-1.1.0.tgz'),
+          persist: false,
+        });
+        await sync();
+        // Fill the cache. It must not outlive the failed replacement.
+        assert.ok((await app.httpRequest().get('/foobar').expect(200)).body.versions['1.1.0']);
+        await app.backgroundTasksFinished();
+        app.mockHttpclient(tarball, 'GET', { status: 500, data: 'mock error', persist: false, repeats: 10 });
+        await sync(true);
+        await app.backgroundTasksFinished();
+        // A downstream registry removes a package that has an unpublish time.
+        const { body } = await app.httpRequest().get('/foobar').expect(200);
+        assert.equal(body.versions, undefined);
+        assert.equal(body.time.unpublished, undefined);
+        assert.equal(await countUnpublished(), 0);
+
+        app.mockHttpclient('https://registry.npmjs.org/foobar', 'GET', { status: 404, data: '{}', persist: false });
+        const unpublished = (await app.getEventWaiter()).await(PACKAGE_UNPUBLISHED);
+        await sync();
+        await unpublished;
+        assert.equal(await countUnpublished(), 1);
+      });
+
+      it(`should keep the latest tag when forceSyncHistory cannot sync the upstream latest (packument: ${usePackument})`, async () => {
+        mock(app.config.cnpmcore.experimental, 'syncPackageWithPackument', usePackument);
+        const upstream = await TestUtil.readFixturesJSONFile('registry.npmjs.org/foobar.json');
+        const local = structuredClone(upstream);
+        delete local.versions['1.1.0'];
+        local['dist-tags'].latest = '1.0.0';
+        app.mockHttpclient(upstream.versions['1.0.0'].dist.tarball, 'GET', {
+          data: await TestUtil.readFixturesFile('registry.npmjs.org/foobar/-/foobar-1.0.0.tgz'),
+        });
+        app.mockHttpclient(upstream.versions['1.1.0'].dist.tarball, 'GET', { status: 500, data: 'mock error' });
+        for (const [data, forceSyncHistory] of [
+          [local, false],
+          [upstream, true],
+        ]) {
+          app.mockHttpclient('https://registry.npmjs.org/foobar', 'GET', { data, persist: false });
+          await packageSyncerService.createTask('foobar', { skipDependencies: true, forceSyncHistory });
+          const task = await packageSyncerService.findExecuteTask();
+          assert.ok(task);
+          await packageSyncerService.executeTask(task);
+          const { body } = await app.httpRequest().get('/foobar').expect(200);
+          assert.deepEqual(Object.keys(body.versions), ['1.0.0']);
+          assert.deepEqual(body['dist-tags'], { latest: '1.0.0' });
+          await app.httpRequest().get('/foobar/latest').expect(200);
+        }
+      });
+
+      it(`should skip malformed upstream versions (packument: ${usePackument})`, async () => {
+        mock(app.config.cnpmcore.experimental, 'syncPackageWithPackument', usePackument);
+        const data = JSON.parse((await TestUtil.readFixturesFile('registry.npmjs.org/foobar.json')).toString());
+        const valid = data.versions['1.0.0'];
+        const malformedTarball = 'https://registry.npmjs.org/foobar/-/malformed.tgz';
+        data.versions = {
+          '1.0.0': valid,
+          '9.9.9': { ...valid, version: { path: '../outside' }, dist: { tarball: malformedTarball } },
+          '../outside': { ...valid, version: '../outside', dist: { tarball: malformedTarball } },
+        };
+        data['dist-tags'] = { latest: '1.0.0' };
+        app.mockHttpclient('https://registry.npmjs.org/foobar', 'GET', { data: JSON.stringify(data) });
+        app.mockHttpclient(valid.dist.tarball, 'GET', {
+          data: await TestUtil.readFixturesFile('registry.npmjs.org/foobar/-/foobar-1.0.0.tgz'),
+        });
+        app.mockHttpclient(malformedTarball, 'GET', { status: 404, data: '' });
+        await packageSyncerService.createTask('foobar', { skipDependencies: true });
+        const task = await packageSyncerService.findExecuteTask();
+        assert.ok(task);
+        await packageSyncerService.executeTask(task);
+        const manifests = await packageManagerService.listPackageFullManifests('', 'foobar');
+        assert.deepEqual(Object.keys(manifests.data?.versions ?? {}), ['1.0.0']);
+        const stream = await packageSyncerService.findTaskLog(task);
+        assert.ok(stream);
+        const log = await TestUtil.readStreamToLog(stream);
+        assert.equal(log.match(/Skip invalid upstream version/g)?.length, 2);
+        assert.ok(!log.includes(malformedTarball));
+      });
+    }
+
     it('should execute "foobar" task', async () => {
       app.mockHttpclient('https://registry.npmjs.org/foobar', 'GET', {
         data: await TestUtil.readFixturesFile('registry.npmjs.org/foobar.json'),
@@ -1362,6 +1522,111 @@ describe('test/core/service/PackageSyncerService/executeTask.test.ts', () => {
       assert.ok(data.data?.time.unpublished);
       assert.ok(!data.data?.maintainers);
       app.mockAgent().assertNoPendingInterceptors();
+    });
+
+    it('should remove an unpublished package that still has maintainers', async () => {
+      const name = 'cnpmcore-test-sync-deprecated';
+      const syncPackage = async (data: Buffer | string) => {
+        app.mockHttpclient(`https://registry.npmjs.org/${name}`, 'GET', { data, persist: false });
+        await packageSyncerService.createTask(name);
+        const task = await packageSyncerService.findExecuteTask();
+        assert.ok(task);
+        await packageSyncerService.executeTask(task);
+        const stream = await packageSyncerService.findTaskLog(task);
+        assert.ok(stream);
+        return await TestUtil.readStreamToLog(stream);
+      };
+      app.mockHttpclient(`https://registry.npmjs.org/${name}/-/${name}-0.0.0.tgz`, 'GET', {
+        data: await TestUtil.readFixturesFile('registry.npmjs.org/foobar/-/foobar-1.0.0.tgz'),
+        persist: false,
+      });
+      await syncPackage(await TestUtil.readFixturesFile(`registry.npmjs.org/${name}.json`));
+      let { data } = await packageManagerService.listPackageFullManifests('', name);
+      assert.deepEqual(Object.keys(data?.versions ?? {}), ['0.0.0']);
+
+      const log = await syncPackage(
+        JSON.stringify({
+          _id: name,
+          name,
+          time: {
+            created: '2021-12-11T18:09:24.624Z',
+            modified: '2022-01-14T12:34:32.620Z',
+            unpublished: { time: '2022-01-14T12:34:32.620Z', versions: ['0.0.0'] },
+          },
+          maintainers: [{ name: 'fengmk2', email: 'fengmk2@gmail.com' }],
+        }),
+      );
+      assert.ok(log.includes(`] 🟢 Package "${name}" was removed in remote registry`));
+      ({ data } = await packageManagerService.listPackageFullManifests('', name));
+      assert.ok(data?.time.unpublished);
+      assert.ok(!data.versions);
+      app.mockAgent().assertNoPendingInterceptors();
+    });
+
+    it('should clear the error of a failed attempt when the package is removed', async () => {
+      const name = 'cnpmcore-test-sync-deprecated';
+      const executeTask = async () => {
+        const task = await packageSyncerService.findExecuteTask();
+        assert.ok(task);
+        await packageSyncerService.executeTask(task);
+        return await taskService.findTask(task.taskId);
+      };
+      app.mockHttpclient(`https://registry.npmjs.org/${name}/-/${name}-0.0.0.tgz`, 'GET', {
+        data: await TestUtil.readFixturesFile('registry.npmjs.org/foobar/-/foobar-1.0.0.tgz'),
+        persist: false,
+      });
+      app.mockHttpclient(`https://registry.npmjs.org/${name}`, 'GET', {
+        data: await TestUtil.readFixturesFile(`registry.npmjs.org/${name}.json`),
+        persist: false,
+      });
+      await packageSyncerService.createTask(name);
+      await executeTask();
+
+      await packageSyncerService.createTask(name);
+      mock.errorOnce(NPMRegistry.prototype, 'getFullManifestsBuffer', 'mock error');
+      let task = await executeTask();
+      assert.equal(task?.state, TaskState.Waiting);
+      assert.match(task.error, /request manifests error: .*mock error/);
+
+      app.mockHttpclient(`https://registry.npmjs.org/${name}`, 'GET', { status: 404, data: '', persist: false });
+      task = await executeTask();
+      assert.equal(task?.state, TaskState.Success);
+      assert.equal(task.error, '');
+    });
+
+    it('should not add maintainers when a sync removes all versions', async () => {
+      const name = 'cnpmcore-test-sync-deprecated';
+      const manifest = await TestUtil.readJSONFile(TestUtil.getFixtures(`registry.npmjs.org/${name}.json`));
+      const syncPackage = async (data: object) => {
+        app.mockHttpclient(`https://registry.npmjs.org/${name}`, 'GET', { data: JSON.stringify(data), persist: false });
+        await packageSyncerService.createTask(name);
+        const task = await packageSyncerService.findExecuteTask();
+        assert.ok(task);
+        await packageSyncerService.executeTask(task);
+      };
+      app.mockHttpclient(`https://registry.npmjs.org/${name}/-/${name}-0.0.0.tgz`, 'GET', {
+        data: await TestUtil.readFixturesFile('registry.npmjs.org/foobar/-/foobar-1.0.0.tgz'),
+        persist: false,
+      });
+      await syncPackage(manifest);
+
+      // npm replaced all versions with a placeholder, and its tarball is not available
+      const npmUser = { name: 'npm', email: 'npm@npmjs.com' };
+      const version = '0.0.1-security';
+      const tarball = `https://registry.npmjs.org/${name}/-/${name}-${version}.tgz`;
+      app.mockHttpclient(tarball, 'GET', { status: 404, data: '', persist: false });
+      await syncPackage({
+        ...manifest,
+        'dist-tags': { latest: version },
+        versions: {
+          [version]: { ...manifest.versions['0.0.0'], version, _npmUser: npmUser, dist: { tarball } },
+        },
+        maintainers: [npmUser],
+      });
+      const { data } = await packageManagerService.listPackageFullManifests('', name);
+      assert.ok(data?.time.unpublished);
+      assert.ok(!data.versions);
+      assert.ok(!data.maintainers);
     });
 
     it('should work on mock package.readme is undefined', async () => {
@@ -3264,7 +3529,16 @@ describe('test/core/service/PackageSyncerService/executeTask.test.ts', () => {
       });
     });
 
-    describe('syncDeleteMode = ignore', async () => {
+    describe('syncDeleteMode', async () => {
+      async function assertRemoved(path: string) {
+        const nfs = await app.getEggObject(NFSAdapter);
+        const bytes = await nfs.getBytes(path).catch((err) => {
+          // OSS reports missing objects as HTTP 404.
+          assert.equal(err.status, 404);
+        });
+        assert.equal(bytes, undefined, path);
+      }
+
       // already synced pkg
       beforeEach(async () => {
         app.mockHttpclient('https://registry.npmjs.org/foobar', 'GET', {
@@ -3358,6 +3632,153 @@ describe('test/core/service/PackageSyncerService/executeTask.test.ts', () => {
         await packageManagerService.unblockPackage(pkg);
 
         await app.httpRequest().get(`/${pkg.name}`).expect(200);
+      });
+
+      for (const usePackument of [false, true]) {
+        it(`should restore the package description after unpublish and forceSyncHistory (packument: ${usePackument})`, async () => {
+          mock(app.config.cnpmcore.experimental, 'syncPackageWithPackument', usePackument);
+          async function sync(forceSyncHistory = false) {
+            await packageSyncerService.createTask('foobar', { skipDependencies: true, forceSyncHistory });
+            const task = await packageSyncerService.findExecuteTask();
+            assert.ok(task);
+            await packageSyncerService.executeTask(task);
+          }
+
+          app.mockHttpclient('https://registry.npmjs.org/foobar', 'GET', { status: 451, data: '', persist: false });
+          await sync();
+          assert.equal((await PackageModel.findOne({ scope: '', name: 'foobar' }))?.description, '');
+
+          // Keep one version so forceSyncHistory removes the last version before publishing it again.
+          const data = JSON.parse((await TestUtil.readFixturesFile('registry.npmjs.org/foobar.json')).toString());
+          delete data.versions['1.0.0'];
+          for (const forceSyncHistory of [false, true]) {
+            app.mockHttpclient('https://registry.npmjs.org/foobar', 'GET', {
+              data: JSON.stringify(data),
+              persist: false,
+            });
+            app.mockHttpclient(data.versions['1.1.0'].dist.tarball, 'GET', {
+              data: await TestUtil.readFixturesFile('registry.npmjs.org/foobar/-/foobar-1.1.0.tgz'),
+              persist: false,
+            });
+            await sync(forceSyncHistory);
+            app.mockAgent().assertNoPendingInterceptors();
+            const pkg = await PackageModel.findOne({ scope: '', name: 'foobar' });
+            assert.equal(pkg?.description, 'A test module');
+            const manifests = await packageManagerService.listPackageFullManifests('', 'foobar');
+            assert.equal(manifests.data?.['dist-tags'].latest, '1.1.0');
+            assert.equal(manifests.data?.description, pkg.description);
+          }
+        });
+
+        it(`should clean up unpublished versions on repeated sync (packument: ${usePackument})`, async () => {
+          mock(app.config.cnpmcore.experimental, 'syncPackageWithPackument', usePackument);
+          mock(app.config.cnpmcore, 'syncMode', SyncMode.all);
+          const nfs = await app.getEggObject(NFSAdapter);
+          mock(nfs, 'getDownloadUrl', async (key: string) =>
+            key.endsWith('.tgz') ? `https://cdn.mock.com${key}` : undefined,
+          );
+          const pkg = await packageRepository.findPackage('', 'foobar');
+          assert.ok(pkg);
+          const versions = await packageRepository.listPackageVersions(pkg.packageId);
+          assert.equal(versions.length, 2);
+          const { packageId, packageVersionId } = versions[0];
+          await packageRepository.savePackageVersionManifest(
+            PackageVersionManifest.create({ packageId, packageVersionId, manifest: { readme: 'old content' } }),
+          );
+          await app.httpRequest().get('/foobar/1.1.0').expect(200);
+          await app.httpRequest().get('/foobar/-/foobar-1.1.0.tgz').expect(302);
+
+          // A cnpmcore upstream sends a timestamp and no versions after unpublish.
+          app.mockHttpclient('https://registry.npmjs.org/foobar', 'GET', {
+            data: JSON.stringify({
+              name: 'foobar',
+              time: { unpublished: '2026-01-01T00:00:00.000Z' },
+              'dist-tags': {},
+            }),
+          });
+          const cache = await app.getEggObject(CacheService);
+          for (const count of [2, 0]) {
+            await cache.savePackageEtagAndManifests('foobar', true, 'old', Buffer.from('{"readme":"old"}'));
+            await packageSyncerService.createTask('foobar', { skipDependencies: true });
+            const task = await packageSyncerService.findExecuteTask();
+            assert.ok(task);
+            await packageSyncerService.executeTask(task);
+            const stream = await packageSyncerService.findTaskLog(task);
+            assert.ok(stream);
+            assert.ok((await TestUtil.readStreamToLog(stream)).includes(`removed ${count} versions`));
+            assert.equal(await cache.getPackageManifests('foobar', true), null);
+            await app.httpRequest().get('/foobar/1.1.0').expect(404);
+            await app.httpRequest().get('/foobar/-/foobar-1.1.0.tgz').expect(404);
+            await app.httpRequest().get('/foobar/download/foobar-1.0.0.tgz').expect(404);
+            await app.httpRequest().get('/-/package/foobar/dist-tags').expect(200).expect({});
+          }
+          assert.equal(await packageRepository.findPackageVersionManifest(packageVersionId), null);
+          assert.equal((await packageRepository.findPackage('', 'foobar'))?.description, '');
+          for (const v of versions) {
+            for (const dist of [v.tarDist, v.manifestDist, v.abbreviatedDist, v.readmeDist]) {
+              await assertRemoved(dist.path);
+            }
+          }
+        });
+      }
+
+      it('should finish an interrupted unpublish after version rows are gone', async () => {
+        const pkg = await packageRepository.findPackage('', 'foobar');
+        assert.ok(pkg);
+        const versions = await packageRepository.listPackageVersions(pkg.packageId);
+        await packageRepository.removePackageVersions(pkg.packageId);
+        await packageManagerService.unpublishPackage(pkg);
+        const full = await packageManagerService.listPackageFullManifests('', 'foobar');
+        const abbreviated = await packageManagerService.listPackageAbbreviatedManifests('', 'foobar');
+        assert.ok(full.data?.time.unpublished);
+        assert.equal(full.data.versions, undefined);
+        assert.ok(abbreviated.data?.time?.unpublished);
+        assert.equal(abbreviated.data.versions, undefined);
+        for (const v of versions) {
+          await assertRemoved(v.tarDist.path);
+          await assertRemoved(v.manifestDist.path);
+        }
+      });
+
+      it('should clean up a version referenced only by an old dist-tag', async () => {
+        const pkg = await packageRepository.findPackage('', 'foobar');
+        assert.ok(pkg);
+        const version = await packageRepository.findPackageVersion(pkg.packageId, '1.1.0');
+        assert.ok(version);
+        await packageManagerService.unpublishPackage(pkg);
+
+        // Older unpublishes left the tag in the database even though both manifests had empty tags.
+        await packageRepository.savePackageTag(
+          PackageTag.create({ packageId: pkg.packageId, tag: 'latest', version: version.version }),
+        );
+        const nfs = await app.getEggObject(NFSAdapter);
+        await nfs.uploadBytes(version.tarDist.path, Buffer.from('leftover'));
+        await app.httpRequest().get('/-/package/foobar/dist-tags').expect(200).expect({ latest: '1.1.0' });
+
+        await packageManagerService.unpublishPackage(pkg);
+        await app.httpRequest().get('/-/package/foobar/dist-tags').expect(200).expect({});
+        await assertRemoved(version.tarDist.path);
+      });
+
+      it('should unpublish when a package manifest object or database record is missing', async () => {
+        const pkg = await packageRepository.findPackage('', 'foobar');
+        assert.ok(pkg?.manifestsDist);
+        const nfs = await app.getEggObject(NFSAdapter);
+        await nfs.remove(pkg.manifestsDist.path);
+        await packageRepository.removePackageDist(pkg, false);
+        const incomplete = await packageRepository.findPackage('', 'foobar');
+        assert.ok(incomplete);
+        await packageManagerService.unpublishPackage(incomplete);
+        assert.equal((await packageRepository.listPackageVersionNames(pkg.packageId)).length, 0);
+        for (const enableJSONBuilder of [false, true]) {
+          mock(app.config.cnpmcore.experimental, 'enableJSONBuilder', enableJSONBuilder);
+          await packageManagerService.savePackageReadme(incomplete, TestUtil.getFixtures('exampleFullPackage.json'));
+          const full = await packageManagerService.listPackageFullManifests('', 'foobar');
+          assert.ok(full.data?.time.unpublished);
+          assert.equal(full.data.readme, undefined);
+        }
+        const abbreviated = await packageManagerService.listPackageAbbreviatedManifests('', 'foobar');
+        assert.ok(abbreviated.data?.time?.unpublished);
       });
 
       it('unpublish package idempotent', async () => {

@@ -1470,6 +1470,80 @@ describe('test/core/service/PackageSyncerService/executeTaskWithPackument.test.t
       app.mockAgent().assertNoPendingInterceptors();
     });
 
+    it('should remove an unpublished package that still has maintainers', async () => {
+      const name = 'cnpmcore-test-sync-deprecated';
+      const syncPackage = async (data: Buffer | string) => {
+        app.mockHttpclient(`https://registry.npmjs.org/${name}`, 'GET', { data, persist: false });
+        await packageSyncerService.createTask(name);
+        const task = await packageSyncerService.findExecuteTask();
+        assert.ok(task);
+        await packageSyncerService.executeTask(task);
+        const stream = await packageSyncerService.findTaskLog(task);
+        assert.ok(stream);
+        return await TestUtil.readStreamToLog(stream);
+      };
+      app.mockHttpclient(`https://registry.npmjs.org/${name}/-/${name}-0.0.0.tgz`, 'GET', {
+        data: await TestUtil.readFixturesFile('registry.npmjs.org/foobar/-/foobar-1.0.0.tgz'),
+        persist: false,
+      });
+      await syncPackage(await TestUtil.readFixturesFile(`registry.npmjs.org/${name}.json`));
+      let { data } = await packageManagerService.listPackageFullManifests('', name);
+      assert.deepEqual(Object.keys(data?.versions ?? {}), ['0.0.0']);
+
+      const log = await syncPackage(
+        JSON.stringify({
+          _id: name,
+          name,
+          time: {
+            created: '2021-12-11T18:09:24.624Z',
+            modified: '2022-01-14T12:34:32.620Z',
+            unpublished: { time: '2022-01-14T12:34:32.620Z', versions: ['0.0.0'] },
+          },
+          maintainers: [{ name: 'fengmk2', email: 'fengmk2@gmail.com' }],
+        }),
+      );
+      assert.ok(log.includes(`] 🟢 Package "${name}" was removed in remote registry`));
+      ({ data } = await packageManagerService.listPackageFullManifests('', name));
+      assert.ok(data?.time.unpublished);
+      assert.ok(!data.versions);
+      app.mockAgent().assertNoPendingInterceptors();
+    });
+
+    it('should not add maintainers when a sync removes all versions', async () => {
+      const name = 'cnpmcore-test-sync-deprecated';
+      const manifest = await TestUtil.readJSONFile(TestUtil.getFixtures(`registry.npmjs.org/${name}.json`));
+      const syncPackage = async (data: object) => {
+        app.mockHttpclient(`https://registry.npmjs.org/${name}`, 'GET', { data: JSON.stringify(data), persist: false });
+        await packageSyncerService.createTask(name);
+        const task = await packageSyncerService.findExecuteTask();
+        assert.ok(task);
+        await packageSyncerService.executeTask(task);
+      };
+      app.mockHttpclient(`https://registry.npmjs.org/${name}/-/${name}-0.0.0.tgz`, 'GET', {
+        data: await TestUtil.readFixturesFile('registry.npmjs.org/foobar/-/foobar-1.0.0.tgz'),
+        persist: false,
+      });
+      await syncPackage(manifest);
+
+      // npm replaced all versions with a placeholder, and its tarball is not available
+      const npmUser = { name: 'npm', email: 'npm@npmjs.com' };
+      const version = '0.0.1-security';
+      const tarball = `https://registry.npmjs.org/${name}/-/${name}-${version}.tgz`;
+      app.mockHttpclient(tarball, 'GET', { status: 404, data: '', persist: false });
+      await syncPackage({
+        ...manifest,
+        'dist-tags': { latest: version },
+        versions: {
+          [version]: { ...manifest.versions['0.0.0'], version, _npmUser: npmUser, dist: { tarball } },
+        },
+        maintainers: [npmUser],
+      });
+      const { data } = await packageManagerService.listPackageFullManifests('', name);
+      assert.ok(data?.time.unpublished);
+      assert.ok(!data.versions);
+      assert.ok(!data.maintainers);
+    });
+
     it('should work on mock package.readme is undefined', async () => {
       const pkg = await TestUtil.readJSONFile(
         TestUtil.getFixtures('registry.npmjs.org/cnpmcore-test-sync-dependencies.json'),
@@ -2682,6 +2756,8 @@ describe('test/core/service/PackageSyncerService/executeTaskWithPackument.test.t
       assert.ok(task);
       assert.equal(task.targetName, name);
       await packageSyncerService.executeTask(task);
+      // the latest tag moved, so a background job saves the README of 1.0.0 to the package manifests
+      await app.backgroundTasksFinished();
       stream = await packageSyncerService.findTaskLog(task);
       assert.ok(stream);
       log = await TestUtil.readStreamToLog(stream);
