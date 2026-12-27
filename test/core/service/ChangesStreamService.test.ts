@@ -4,14 +4,16 @@ import { Readable } from 'node:stream';
 import { app, mock } from '@eggjs/mock/bootstrap';
 
 import { RegistryType } from '../../../app/common/enum/Registry.ts';
+import { TaskState, TaskType } from '../../../app/common/enum/Task.ts';
 import type { Registry } from '../../../app/core/entity/Registry.ts';
-import { Task, type ChangesStreamTask } from '../../../app/core/entity/Task.ts';
+import { Task, type ChangesStreamTask, type SyncPackageTaskOptions } from '../../../app/core/entity/Task.ts';
 import { ChangesStreamService } from '../../../app/core/service/ChangesStreamService.ts';
 import { PackageSyncerService } from '../../../app/core/service/PackageSyncerService.ts';
 import { RegistryManagerService } from '../../../app/core/service/RegistryManagerService.ts';
 import { ScopeManagerService } from '../../../app/core/service/ScopeManagerService.ts';
 import { TaskService } from '../../../app/core/service/TaskService.ts';
 import { RedisQueueAdapter } from '../../../app/infra/QueueAdapter.ts';
+import { TaskRepository } from '../../../app/repository/TaskRepository.ts';
 import { TestUtil } from '../../../test/TestUtil.ts';
 
 describe('test/core/service/ChangesStreamService.test.ts', () => {
@@ -23,12 +25,14 @@ describe('test/core/service/ChangesStreamService.test.ts', () => {
   let npmRegistry: Registry;
   let cnpmRegistry: Registry;
   let queueAdapter: RedisQueueAdapter;
+  let taskRepository: TaskRepository;
   beforeEach(async () => {
     changesStreamService = await app.getEggObject(ChangesStreamService);
     taskService = await app.getEggObject(TaskService);
     registryManagerService = await app.getEggObject(RegistryManagerService);
     scopeManagerService = await app.getEggObject(ScopeManagerService);
     queueAdapter = await app.getEggObject(RedisQueueAdapter);
+    taskRepository = await app.getEggObject(TaskRepository);
     assert.ok(changesStreamService);
     task = Task.createChangesStream('GLOBAL_WORKER', '', '9527');
     await taskService.createTask(task, false);
@@ -188,6 +192,97 @@ describe('test/core/service/ChangesStreamService.test.ts', () => {
       assert.equal(changes.lastSince, '3');
     });
 
+    it('should create tasks with the rev of the change', async () => {
+      const retries: unknown[] = [];
+      mock(PackageSyncerService.prototype, 'retryStalePackageLater', async (...args: unknown[]) => {
+        retries.push(args);
+      });
+      app.mockHttpclient(/https:\/\/replicate\.npmjs\.com/, {
+        data: {
+          results: [
+            { seq: 2, id: 'foo', changes: [{ rev: '1-a' }] },
+            { seq: 3, id: 'bar', changes: [{ rev: '7-b' }], deleted: true },
+            // merged into the waiting task of the first change
+            { seq: 4, id: 'foo', changes: [{ rev: '2-c' }], deleted: true },
+          ],
+        },
+      });
+      await changesStreamService.executeSync('1', task);
+      for (const [name, rev, deleted] of [
+        ['foo', '1-a', undefined],
+        ['bar', '7-b', true],
+      ] as const) {
+        const syncTask = await taskRepository.findTaskByTargetName(name, TaskType.SyncPackage);
+        const data = syncTask?.data as SyncPackageTaskOptions | undefined;
+        assert.equal(data?.upstreamRev, rev);
+        assert.equal(data?.upstreamDeleted, deleted);
+        assert.equal(data?.upstreamHost, 'https://registry.npmjs.org');
+      }
+      assert.deepEqual(retries, [
+        [
+          'foo',
+          {
+            registryId: task.data.registryId,
+            upstreamRev: '2-c',
+            upstreamDeleted: true,
+            upstreamHost: 'https://registry.npmjs.org',
+          },
+        ],
+      ]);
+    });
+
+    it('should sync a change again when it was merged into a task of the old host of the registry', async () => {
+      const retries: unknown[] = [];
+      mock(PackageSyncerService.prototype, 'retryStalePackageLater', async (...args: unknown[]) => {
+        retries.push(args);
+      });
+      const packageSyncerService = await app.getEggObject(PackageSyncerService);
+      const upstreamRev = '1-a';
+      for (const [name, upstreamHost] of [
+        ['foo', 'https://registry.example.com'],
+        ['bar', 'https://registry.npmjs.org'],
+      ]) {
+        await packageSyncerService.createTask(name, { upstreamRev, upstreamHost });
+      }
+      app.mockHttpclient(/https:\/\/replicate\.npmjs\.com/, {
+        data: {
+          results: [
+            { seq: 2, id: 'foo', changes: [{ rev: upstreamRev }] },
+            { seq: 3, id: 'bar', changes: [{ rev: upstreamRev }] },
+          ],
+        },
+      });
+      await changesStreamService.executeSync('1', task);
+      assert.deepEqual(retries, [
+        [
+          'foo',
+          {
+            registryId: task.data.registryId,
+            upstreamRev,
+            upstreamDeleted: undefined,
+            upstreamHost: 'https://registry.npmjs.org',
+          },
+        ],
+      ]);
+    });
+
+    it('should read a change again when its retry can not be scheduled', async () => {
+      app.mockHttpclient(/https:\/\/replicate\.npmjs\.com/, {
+        data: {
+          results: [
+            { seq: 2, id: 'foo', changes: [{ rev: '1-a' }] },
+            // merged into the waiting task of the first change
+            { seq: 3, id: 'foo', changes: [{ rev: '2-b' }] },
+            { seq: 4, id: 'bar', changes: [{ rev: '1-c' }] },
+          ],
+        },
+      });
+      mock.errorOnce(PackageSyncerService.prototype, 'retryStalePackageLater', 'mock redis error');
+      await assert.rejects(changesStreamService.executeSync('1', task), /mock redis error/);
+      assert.equal(task.data.since, '2');
+      assert.equal(await taskRepository.findTaskByTargetName('bar', TaskType.SyncPackage), null);
+    });
+
     it('should update since even not taskCount', async () => {
       mock(ChangesStreamService.prototype, 'needSync', async () => {
         return false;
@@ -246,6 +341,155 @@ describe('test/core/service/ChangesStreamService.test.ts', () => {
       assert.equal(task.data.since, '10');
       assert.equal(task.data.last_package, 'last-seq-foo');
     });
+  });
+
+  describe('retryStalePackages()', () => {
+    const minute = 60_000;
+    let packageSyncerService: PackageSyncerService;
+
+    beforeEach(async () => {
+      packageSyncerService = await app.getEggObject(PackageSyncerService);
+    });
+
+    async function retryLater(fullname: string, registryId = npmRegistry.registryId) {
+      await packageSyncerService.retryStalePackageLater(fullname, { registryId, upstreamRev: '2-abc' });
+    }
+
+    // run the retries that are due after the given time
+    async function retryAfter(ms: number) {
+      const dateNow = Date.now;
+      const now = dateNow() + ms;
+      Date.now = () => now;
+      try {
+        return await changesStreamService.retryStalePackages();
+      } finally {
+        Date.now = dateNow;
+      }
+    }
+
+    it('should create a sync task when a package is due', async () => {
+      await retryLater('banana');
+      assert.equal(await retryAfter(0.9 * minute), 0);
+      assert.equal(await retryAfter(1.1 * minute), 1);
+      const syncTask = await packageSyncerService.findExecuteTask();
+      assert.equal(syncTask?.targetName, 'banana');
+      const data = syncTask.data as SyncPackageTaskOptions;
+      assert.equal(data.registryId, npmRegistry.registryId);
+      assert.equal(data.upstreamRev, '2-abc');
+      assert.equal(data.upstreamRevRetries, 1);
+      assert.equal(data.skipDependencies, true);
+      assert.equal(await retryAfter(60 * minute), 0);
+    });
+
+    it('should keep a package in the queue when its task can not be created', async () => {
+      await retryLater('banana');
+      await retryLater('cherry');
+      mock.errorOnce(TaskService.prototype, 'createTask', 'mock create task error');
+      app.mockLog();
+      assert.equal(await retryAfter(2 * minute), 2);
+      app.expectLog('[ChangesStreamService.retryStalePackages:error]');
+      assert.ok(await packageSyncerService.findExecuteTask());
+      assert.equal(await packageSyncerService.findExecuteTask(), null);
+
+      assert.equal(await retryAfter(2 * minute), 1);
+      assert.ok(await packageSyncerService.findExecuteTask());
+      assert.equal(await retryAfter(60 * minute), 0);
+    });
+
+    it('should drop a package that no longer belongs to the registry', async () => {
+      await retryLater('@fruit/banana');
+      await retryLater('cherry', 'removed');
+      await scopeManagerService.createScope({ name: '@fruit', registryId: cnpmRegistry.registryId });
+      app.mockLog();
+      assert.equal(await retryAfter(2 * minute), 2);
+      app.expectLog('[ChangesStreamService.retryStalePackages:skip] fullname: @fruit/banana');
+      app.expectLog('[ChangesStreamService.retryStalePackages:skip] fullname: cherry');
+      assert.equal(await packageSyncerService.findExecuteTask(), null);
+      assert.equal(await retryAfter(60 * minute), 0);
+    });
+
+    it('should wait once more when an earlier task is not finished', async () => {
+      await packageSyncerService.createTask('banana', { registryId: npmRegistry.registryId, upstreamRev: '1-abc' });
+      await retryLater('banana');
+      // waiting task for another rev
+      assert.equal(await retryAfter(2 * minute), 1);
+      assert.equal(await retryAfter(2 * minute), 0);
+      // processing task, it may have read the old document already
+      const earlierTask = await packageSyncerService.findExecuteTask();
+      assert.ok(earlierTask);
+      assert.equal(await retryAfter(4 * minute), 1);
+      await taskService.finishTask(earlierTask, TaskState.Success, '');
+      assert.equal(await packageSyncerService.findExecuteTask(), null);
+
+      assert.equal(await retryAfter(6 * minute), 1);
+      const syncTask = await packageSyncerService.findExecuteTask();
+      assert.ok(syncTask);
+      assert.notEqual(syncTask.taskId, earlierTask.taskId);
+      const data = syncTask.data as SyncPackageTaskOptions;
+      assert.equal(data.upstreamRev, '2-abc');
+      assert.equal(data.upstreamRevRetries, 1);
+      assert.equal(await retryAfter(60 * minute), 0);
+    });
+
+    it('should not move a waiting task to the end of the queue', async () => {
+      await packageSyncerService.createTask('banana', { registryId: npmRegistry.registryId, upstreamRev: '1-abc' });
+      await packageSyncerService.createTask('cherry');
+      await retryLater('banana');
+      assert.equal(await retryAfter(2 * minute), 1);
+      assert.equal((await packageSyncerService.findExecuteTask())?.targetName, 'banana');
+      assert.equal((await packageSyncerService.findExecuteTask())?.targetName, 'cherry');
+      assert.equal(await retryAfter(4 * minute), 1);
+    });
+
+    it('should create one task after another for the items of a package', async () => {
+      const item = { fullname: 'banana', registryId: npmRegistry.registryId, upstreamNotFoundCheck: 1 };
+      await packageSyncerService.postponeStalePackage({ ...item, specificVersions: ['1.0.0'], skipDependencies: true });
+      await packageSyncerService.postponeStalePackage({
+        ...item,
+        specificVersions: ['1.0.0'],
+        skipDependencies: false,
+      });
+      await packageSyncerService.postponeStalePackage({ ...item, specificVersions: ['2.0.0'], skipDependencies: true });
+      const tasks: string[] = [];
+      for (const [index, count] of [3, 2, 1].entries()) {
+        assert.equal(await retryAfter(2 * (index + 1) * minute), count);
+        const syncTask = await packageSyncerService.findExecuteTask();
+        assert.ok(syncTask);
+        const { specificVersions, skipDependencies } = syncTask.data as SyncPackageTaskOptions;
+        tasks.push(`${specificVersions?.join()} ${skipDependencies}`);
+        await taskService.finishTask(syncTask, TaskState.Success, '');
+      }
+      assert.deepEqual(tasks.sort(), ['1.0.0 false', '1.0.0 true', '2.0.0 true']);
+      assert.equal(await retryAfter(60 * minute), 0);
+    });
+
+    for (const options of [
+      {},
+      { upstreamRev: '2-abc', upstreamRevRetries: 1, upstreamHost: 'https://registry.example.com' },
+    ]) {
+      it(`should wait once more when another process creates a task at the same time (${JSON.stringify(options)})`, async () => {
+        await packageSyncerService.createTask('banana', options);
+        await retryLater('banana');
+        const waitingTask = await taskRepository.findTaskByTargetName('banana', TaskType.SyncPackage);
+        let calls = 0;
+        mock(TaskRepository.prototype, 'findTaskByTargetName', async () => {
+          calls++;
+          return calls === 1 ? null : waitingTask;
+        });
+        assert.equal(await retryAfter(2 * minute), 1);
+        await mock.restore();
+        const earlierTask = await packageSyncerService.findExecuteTask();
+        assert.ok(earlierTask);
+        assert.equal((earlierTask.data as SyncPackageTaskOptions).upstreamHost, options.upstreamHost);
+        await taskService.finishTask(earlierTask, TaskState.Success, '');
+
+        assert.equal(await retryAfter(4 * minute), 1);
+        const syncTask = await packageSyncerService.findExecuteTask();
+        assert.ok(syncTask);
+        assert.equal((syncTask.data as SyncPackageTaskOptions).upstreamRev, '2-abc');
+        assert.equal((syncTask.data as SyncPackageTaskOptions).upstreamHost, undefined);
+      });
+    }
   });
 
   describe('suspendSync()', () => {

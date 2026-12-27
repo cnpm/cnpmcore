@@ -327,16 +327,18 @@ describe('test/core/service/PackageSyncerService/executeTaskWithPackument.test.t
             replyFullSyncOfTheRest();
             const selected = await sync(404, [], ['2.0.0']);
             assert.match(selected.log, /Package not found, status 404/);
+            assert.doesNotMatch(selected.log, /will check again/);
             assertKept(selected, [], '1.0.0');
 
             mock(app.config.cnpmcore, 'taskQueueHighWaterSize', 0);
             const busy = await sync(404, [], ['2.0.0']);
             assertKept(busy, [], '1.0.0');
-            assert.doesNotMatch(busy.log, /request a full sync there/);
+            assert.doesNotMatch(busy.log, /request a full sync there|will check again/);
 
+            // only a full sync starts the checks that can remove the package
             mock(app.config.cnpmcore, 'taskQueueHighWaterSize', 100);
             replyFullSync();
-            assert.deepEqual((await sync(404, [])).stored, []);
+            assert.match((await sync(404, [])).log, /will check again/);
           });
 
           it('should go on when the source does not accept sync tasks', async () => {
@@ -383,7 +385,9 @@ describe('test/core/service/PackageSyncerService/executeTaskWithPackument.test.t
             // publish() removes the file, so give each version its own one
             const localFile = `${cmd.dist.localFile}.other`;
             await writeFile(localFile, tarball);
-            await publish({ ...cmd, version: other, tags: tag ? [tag] : undefined, dist: { localFile } }, publisher);
+            const packageJson = { ...cmd.packageJson, version: other };
+            const tags = tag ? [tag] : undefined;
+            await publish({ ...cmd, version: other, packageJson, tags, dist: { localFile } }, publisher);
           }
           return await publish(cmd, publisher);
         });
