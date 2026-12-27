@@ -100,8 +100,9 @@ export default function startConfig(appInfo: EggAppConfig): DefaultConfig {
   // Behind a reverse proxy, read the client ip from X-Forwarded-For. Set maxIpsCount to the number of
   // trusted proxies: with 0 the first address in the header wins, and clients can forge that one, so
   // enableTokenCidrWhitelist rejects every token with a cidr_whitelist.
-  config.proxy = env('CNPMCORE_EGG_PROXY', 'boolean', false);
-  config.maxIpsCount = env('CNPMCORE_EGG_MAX_IPS_COUNT', 'number', 0);
+  // Without the variables both stay undefined, which keeps the values of egg or of a custom framework.
+  config.proxy = env('CNPMCORE_EGG_PROXY', 'boolean', undefined);
+  config.maxIpsCount = env('CNPMCORE_EGG_MAX_IPS_COUNT', 'number', undefined);
   config.cnpmcore = cnpmcoreConfig;
 
   // override config from framework / plugin
