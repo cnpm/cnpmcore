@@ -410,6 +410,8 @@ export class PackageSyncerService extends AbstractService {
       );
     }
 
+    // clear the error of an earlier attempt
+    task.error = '';
     // update log
     logs.push(`[${isoNow()}] 📝 Log URL: ${logUrl}`);
     logs.push(`[${isoNow()}] 🔗 ${url}`);

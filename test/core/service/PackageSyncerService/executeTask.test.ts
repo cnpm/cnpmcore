@@ -1563,6 +1563,37 @@ describe('test/core/service/PackageSyncerService/executeTask.test.ts', () => {
       app.mockAgent().assertNoPendingInterceptors();
     });
 
+    it('should clear the error of a failed attempt when the package is removed', async () => {
+      const name = 'cnpmcore-test-sync-deprecated';
+      const executeTask = async () => {
+        const task = await packageSyncerService.findExecuteTask();
+        assert.ok(task);
+        await packageSyncerService.executeTask(task);
+        return await taskService.findTask(task.taskId);
+      };
+      app.mockHttpclient(`https://registry.npmjs.org/${name}/-/${name}-0.0.0.tgz`, 'GET', {
+        data: await TestUtil.readFixturesFile('registry.npmjs.org/foobar/-/foobar-1.0.0.tgz'),
+        persist: false,
+      });
+      app.mockHttpclient(`https://registry.npmjs.org/${name}`, 'GET', {
+        data: await TestUtil.readFixturesFile(`registry.npmjs.org/${name}.json`),
+        persist: false,
+      });
+      await packageSyncerService.createTask(name);
+      await executeTask();
+
+      await packageSyncerService.createTask(name);
+      mock.errorOnce(NPMRegistry.prototype, 'getFullManifestsBuffer', 'mock error');
+      let task = await executeTask();
+      assert.equal(task?.state, TaskState.Waiting);
+      assert.match(task.error, /request manifests error: .*mock error/);
+
+      app.mockHttpclient(`https://registry.npmjs.org/${name}`, 'GET', { status: 404, data: '', persist: false });
+      task = await executeTask();
+      assert.equal(task?.state, TaskState.Success);
+      assert.equal(task.error, '');
+    });
+
     it('should not add maintainers when a sync removes all versions', async () => {
       const name = 'cnpmcore-test-sync-deprecated';
       const manifest = await TestUtil.readJSONFile(TestUtil.getFixtures(`registry.npmjs.org/${name}.json`));
