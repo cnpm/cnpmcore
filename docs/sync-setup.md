@@ -77,6 +77,8 @@ npm view cnpmcore --registry=http://127.0.0.1:7001
 
 npm registry 将通过服务实时广播相关包变更，也就是 `changesStreamRegistry` 这个配置。我们可以开启 `enableChangesStream` 进行自动同步。可以观察 `tasks` 表内任务状态。
 
+上游发出变更通知后，可能还会短暂返回 404 或旧的包信息。这时会在 1、5、30 分钟后再次同步，直到读到通知对应的版本。
+
 ### 📦 同步所有存量包
 
 changesStream 内包含了包所有版本变更信息，在存量同步场景存在大量冗余，我们可以通过一个脚本来快速创建同步任务。

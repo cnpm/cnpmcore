@@ -7,6 +7,8 @@ export const CHANGE_STREAM_ATTRIBUTE = 'CHANGE_STREAM_ATTRIBUTE';
 export interface ChangesStreamChange {
   seq: string;
   fullname: string;
+  // revision of the package document after the change, e.g. 3-be3a014aab8e379ba28a28adb8e10142
+  rev?: string;
 }
 
 export abstract class AbstractChangeStream {

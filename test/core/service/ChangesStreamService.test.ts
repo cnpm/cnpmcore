@@ -4,13 +4,16 @@ import { Readable } from 'node:stream';
 import { app, mock } from '@eggjs/mock/bootstrap';
 
 import { RegistryType } from '../../../app/common/enum/Registry.ts';
+import { TaskType } from '../../../app/common/enum/Task.ts';
 import type { Registry } from '../../../app/core/entity/Registry.ts';
-import { Task, type ChangesStreamTask } from '../../../app/core/entity/Task.ts';
+import { Task, type ChangesStreamTask, type SyncPackageTaskOptions } from '../../../app/core/entity/Task.ts';
 import { ChangesStreamService } from '../../../app/core/service/ChangesStreamService.ts';
+import { PackageSyncerService } from '../../../app/core/service/PackageSyncerService.ts';
 import { RegistryManagerService } from '../../../app/core/service/RegistryManagerService.ts';
 import { ScopeManagerService } from '../../../app/core/service/ScopeManagerService.ts';
 import { TaskService } from '../../../app/core/service/TaskService.ts';
 import { RedisQueueAdapter } from '../../../app/infra/QueueAdapter.ts';
+import { TaskRepository } from '../../../app/repository/TaskRepository.ts';
 import { TestUtil } from '../../../test/TestUtil.ts';
 
 describe('test/core/service/ChangesStreamService.test.ts', () => {
@@ -22,12 +25,14 @@ describe('test/core/service/ChangesStreamService.test.ts', () => {
   let npmRegistry: Registry;
   let cnpmRegistry: Registry;
   let queueAdapter: RedisQueueAdapter;
+  let taskRepository: TaskRepository;
   beforeEach(async () => {
     changesStreamService = await app.getEggObject(ChangesStreamService);
     taskService = await app.getEggObject(TaskService);
     registryManagerService = await app.getEggObject(RegistryManagerService);
     scopeManagerService = await app.getEggObject(ScopeManagerService);
     queueAdapter = await app.getEggObject(RedisQueueAdapter);
+    taskRepository = await app.getEggObject(TaskRepository);
     assert.ok(changesStreamService);
     task = Task.createChangesStream('GLOBAL_WORKER', '', '9527');
     await taskService.createTask(task, false);
@@ -185,6 +190,32 @@ describe('test/core/service/ChangesStreamService.test.ts', () => {
       const changes = await changesStreamService.executeSync('1', task);
       assert.equal(changes.taskCount, 2, JSON.stringify(changes));
       assert.equal(changes.lastSince, '3');
+    });
+
+    it('should create tasks with the rev of the change', async () => {
+      const retries: unknown[] = [];
+      mock(PackageSyncerService.prototype, 'retryStalePackageLater', async (...args: unknown[]) => {
+        retries.push(args);
+      });
+      app.mockHttpclient(/https:\/\/replicate\.npmjs\.com/, {
+        data: {
+          results: [
+            { seq: 2, id: 'foo', changes: [{ rev: '1-a' }] },
+            { seq: 3, id: 'bar', changes: [{ rev: '7-b' }] },
+            // merged into the waiting task of the first change
+            { seq: 4, id: 'foo', changes: [{ rev: '2-c' }] },
+          ],
+        },
+      });
+      await changesStreamService.executeSync('1', task);
+      for (const [name, rev] of [
+        ['foo', '1-a'],
+        ['bar', '7-b'],
+      ]) {
+        const syncTask = await taskRepository.findTaskByTargetName(name, TaskType.SyncPackage);
+        assert.equal((syncTask?.data as SyncPackageTaskOptions | undefined)?.upstreamRev, rev);
+      }
+      assert.deepEqual(retries, [['foo', { registryId: task.data.registryId, upstreamRev: '2-c' }]]);
     });
 
     it('should update since even not taskCount', async () => {

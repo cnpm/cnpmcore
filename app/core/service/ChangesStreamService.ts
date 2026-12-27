@@ -13,7 +13,7 @@ import { getScopeAndName } from '../../common/PackageUtil.ts';
 import type { PackageRepository } from '../../repository/PackageRepository.ts';
 import type { TaskRepository } from '../../repository/TaskRepository.ts';
 import type { Registry } from '../entity/Registry.ts';
-import { HOST_NAME, Task, type ChangesStreamTask } from '../entity/Task.ts';
+import { HOST_NAME, Task, type ChangesStreamTask, type SyncPackageTaskOptions } from '../entity/Task.ts';
 import { RegistryNotMatchError, type PackageSyncerService } from './PackageSyncerService.ts';
 import type { RegistryManagerService } from './RegistryManagerService.ts';
 import type { ScopeManagerService } from './ScopeManagerService.ts';
@@ -195,7 +195,7 @@ export class ChangesStreamService extends AbstractService {
 
     // 创建同步任务
     for await (const change of stream) {
-      const { fullname, seq } = change;
+      const { fullname, seq, rev } = change;
       lastPackage = fullname;
       lastSince = seq;
       const valid = await this.needSync(registry, fullname);
@@ -208,8 +208,16 @@ export class ChangesStreamService extends AbstractService {
             authorId: 'ChangesStreamService',
             registryId: registry.registryId,
             skipDependencies: true,
+            upstreamRev: rev,
             tips,
           });
+          // the change was merged into an earlier task, which may read the document before the change is visible
+          if (rev && (task.data as SyncPackageTaskOptions).upstreamRev !== rev) {
+            await this.packageSyncerService.retryStalePackageLater(fullname, {
+              registryId: registry.registryId,
+              upstreamRev: rev,
+            });
+          }
           this.logger.info(
             '[ChangesStreamService.createTask:success] fullname: %s, task: %s, tips: %s',
             fullname,

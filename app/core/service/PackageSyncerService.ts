@@ -3,7 +3,7 @@ import os from 'node:os';
 import { setTimeout } from 'node:timers/promises';
 import util from 'node:util';
 
-import { Package as Packument } from '@cnpmjs/packument';
+import { getIn, Package as Packument } from '@cnpmjs/packument';
 import { AccessLevel, Inject, SingletonProto, HttpClient } from 'egg';
 import { Pointcut } from 'egg/aop';
 import { BadRequestError } from 'egg/errors';
@@ -11,6 +11,7 @@ import { isEmpty, isEqual } from 'lodash-es';
 import semver from 'semver';
 
 import { AbstractService } from '../../common/AbstractService.ts';
+import type { DelayQueueAdapter } from '../../common/adapter/DelayQueueAdapter.ts';
 import type { NPMRegistry, RegistryResponse } from '../../common/adapter/NPMRegistry.ts';
 import { PresetRegistryName, SyncDeleteMode } from '../../common/constants.ts';
 import { TaskState, TaskType } from '../../common/enum/Task.ts';
@@ -30,7 +31,7 @@ import type { TaskRepository } from '../../repository/TaskRepository.ts';
 import type { UserRepository } from '../../repository/UserRepository.ts';
 import type { Package } from '../entity/Package.ts';
 import type { Registry } from '../entity/Registry.ts';
-import { type CreateSyncPackageTask, type SyncPackageTaskOptions, Task } from '../entity/Task.ts';
+import { type CreateSyncPackageTask, HOST_NAME, type SyncPackageTaskOptions, Task } from '../entity/Task.ts';
 import type { User } from '../entity/User.ts';
 import type { CacheService } from './CacheService.ts';
 import { EventCorkAdvice } from './EventCorkerAdvice.ts';
@@ -40,6 +41,12 @@ import type { RegistryManagerService } from './RegistryManagerService.ts';
 import type { ScopeManagerService } from './ScopeManagerService.ts';
 import type { TaskService } from './TaskService.ts';
 import type { UserService } from './UserService.ts';
+
+// npm announces a change before every reader can see it, and a new package can be 404 for some minutes
+const STALE_PACKAGE_QUEUE = 'sync_stale_package';
+const STALE_PACKAGE_RETRY_DELAYS = [60_000, 5 * 60_000, 30 * 60_000];
+
+type StalePackageOptions = Pick<SyncPackageTaskOptions, 'registryId' | 'upstreamRev' | 'upstreamRevRetries'>;
 
 const UTF8MB3_RE = /[\u0020-\uD7FF\uE000-\uFFFD]/;
 
@@ -77,6 +84,21 @@ function formatPackageVersionSizeLimitsExceeded(exceededLimits: PackageVersionSi
 
 function formatPackageVersionSizesExceeded(exceededLimits: PackageVersionSizeLimitExceeded[]) {
   return exceededLimits.map(({ name, value }) => `${name}: ${value}`).join(', ');
+}
+
+// 3-be3a014aab8e379ba28a28adb8e10142 => 3
+function getRevNumber(rev: unknown) {
+  return typeof rev === 'string' ? Number.parseInt(rev, 10) : Number.NaN;
+}
+
+function getManifestRevNumber(data: Buffer) {
+  try {
+    const position = getIn(data, ['_rev']);
+    return position ? getRevNumber(JSON.parse(data.subarray(position.start, position.end).toString())) : Number.NaN;
+  } catch {
+    // executeTask reports the invalid manifest
+    return Number.NaN;
+  }
 }
 
 function isoNow() {
@@ -121,6 +143,8 @@ export class PackageSyncerService extends AbstractService {
   private readonly scopeManagerService: ScopeManagerService;
   @Inject()
   private readonly distRepository: DistRepository;
+  @Inject()
+  private readonly delayQueueAdapter: DelayQueueAdapter;
 
   public async createTask(fullname: string, options?: SyncPackageTaskOptions) {
     const [scope, name] = getScopeAndName(fullname);
@@ -130,6 +154,44 @@ export class PackageSyncerService extends AbstractService {
       throw new RegistryNotMatchError(`package ${fullname} is not in registry ${options.registryId}`);
     }
     return await this.taskService.createTask(Task.createSyncPackage(fullname, options), true);
+  }
+
+  // returns the delay, or undefined when there were enough retries
+  public async retryStalePackageLater(fullname: string, options: StalePackageOptions) {
+    const { registryId, upstreamRev, upstreamRevRetries = 0 } = options;
+    const delay = STALE_PACKAGE_RETRY_DELAYS[upstreamRevRetries];
+    if (!delay) return;
+    await this.delayQueueAdapter.push(
+      STALE_PACKAGE_QUEUE,
+      { fullname, registryId, upstreamRev, upstreamRevRetries: upstreamRevRetries + 1 },
+      delay,
+    );
+    return delay;
+  }
+
+  // create the sync tasks of the packages that are due now
+  public async retryStalePackages() {
+    const items = await this.delayQueueAdapter.popDue<StalePackageOptions & { fullname: string }>(STALE_PACKAGE_QUEUE);
+    for (const { fullname, ...options } of items) {
+      try {
+        const task = await this.createTask(fullname, {
+          ...options,
+          authorIp: HOST_NAME,
+          authorId: 'PackageSyncerService',
+          skipDependencies: true,
+          tips: `Sync cause by stale upstream package, expected rev: ${options.upstreamRev}, retry: ${options.upstreamRevRetries}`,
+        });
+        this.logger.info(
+          '[PackageSyncerService.retryStalePackages:createTask] taskId: %s, targetName: %s, options: %j',
+          task.taskId,
+          fullname,
+          options,
+        );
+      } catch (err) {
+        this.logger.error('[PackageSyncerService.retryStalePackages:error] targetName: %s, error: %s', fullname, err);
+      }
+    }
+    return items.length;
   }
 
   public async findTask(taskId: string) {
@@ -632,6 +694,17 @@ data sample: ${remoteData.subarray(0, 200).toString()}`;
       );
       await this.taskService.retryTask(task, logs.join('\n'));
       return;
+    }
+
+    // the registry has not caught up with its changes stream: sync what it returns now, and sync again later
+    const { upstreamRev } = task.data as SyncPackageTaskOptions;
+    if (upstreamRev && (status === 404 || getManifestRevNumber(remoteData) < getRevNumber(upstreamRev))) {
+      const delay = await this.retryStalePackageLater(fullname, task.data as SyncPackageTaskOptions);
+      if (delay) {
+        logs.push(
+          `[${isoNow()}] ⏳ Upstream has not reached rev ${upstreamRev}, will sync again in ${delay / 60_000} minutes`,
+        );
+      }
     }
 
     if (status === 404) {

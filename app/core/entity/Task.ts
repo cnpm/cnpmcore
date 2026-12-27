@@ -46,6 +46,9 @@ export interface SyncPackageTaskOptions {
   force?: boolean;
   registryId?: string;
   specificVersions?: string[];
+  // revision that the changes stream announced, sync again later when the registry still returns an older document
+  upstreamRev?: string;
+  upstreamRevRetries?: number;
 }
 
 export interface UpdateProxyCacheTaskOptions {
@@ -71,6 +74,8 @@ export interface CreateSyncPackageTaskData extends TaskBaseData {
   forceSyncHistory?: boolean;
   force?: boolean;
   specificVersions?: string[];
+  upstreamRev?: string;
+  upstreamRevRetries?: number;
 }
 
 export interface CreateUpdateProxyCacheTaskData extends TaskBaseData {
@@ -164,6 +169,8 @@ export class Task<T extends TaskBaseData = TaskBaseData> extends Entity {
         forceSyncHistory: options?.forceSyncHistory,
         force: options?.force,
         specificVersions: options?.specificVersions,
+        upstreamRev: options?.upstreamRev,
+        upstreamRevRetries: options?.upstreamRevRetries,
       },
     };
     const task = this.create(data);
