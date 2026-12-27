@@ -1,5 +1,24 @@
 # Changelog
 
+## 4.38.0 (2026-12-27)
+
+* fix: keep dist rows in sync when stored files are replaced (#1226) ([3375381](https://github.com/cnpm/cnpmcore/commit/3375381))
+* fix(sync): skip private packages without a registry (#1255) ([26e8924](https://github.com/cnpm/cnpmcore/commit/26e8924))
+* feat: mirror fnOS CLI and Fygo CLI release binaries (#1169) ([63034d7](https://github.com/cnpm/cnpmcore/commit/63034d7))
+* fix: preserve version selection across package sync paths (#1182) ([0f03148](https://github.com/cnpm/cnpmcore/commit/0f03148))
+* fix(sync): sync again when npm does not serve a change yet (#1254) ([de0a82c](https://github.com/cnpm/cnpmcore/commit/de0a82c))
+* feat: filter _changes by read access, behind an option (#1173) ([c43c5c9](https://github.com/cnpm/cnpmcore/commit/c43c5c9))
+* fix(sync): remove an unpublished package that still has maintainers (#1253) ([d8428a9](https://github.com/cnpm/cnpmcore/commit/d8428a9))
+* fix(sync): clean up stale version data on unpublish (#1240) ([7156445](https://github.com/cnpm/cnpmcore/commit/7156445))
+* perf: hash tokens with crypto.hash() (#1252) ([38570d8](https://github.com/cnpm/cnpmcore/commit/38570d8))
+* feat: check token cidr_whitelist only when it is enabled (#1251) ([843ec03](https://github.com/cnpm/cnpmcore/commit/843ec03))
+* feat!: enforce token cidr_whitelist against client IP (#1177) ([f15f989](https://github.com/cnpm/cnpmcore/commit/f15f989))
+* chore(deps): update docker.elastic.co/elasticsearch/elasticsearch docker tag to v9 (#1250) ([7ef2994](https://github.com/cnpm/cnpmcore/commit/7ef2994))
+* chore(deps): update docker.elastic.co/elasticsearch/elasticsearch docker tag to v8.19.27 (#1249) ([1a8cc9c](https://github.com/cnpm/cnpmcore/commit/1a8cc9c))
+* ci: speed up the test jobs (#1248) ([90ea54d](https://github.com/cnpm/cnpmcore/commit/90ea54d))
+* ci: release through a reviewed release PR (#1247) ([c295d54](https://github.com/cnpm/cnpmcore/commit/c295d54))
+* test: expect a redirect for private tarballs on remote storage (#1246) ([0999ccd](https://github.com/cnpm/cnpmcore/commit/0999ccd))
+
 ## <small>4.37.17 (2026-12-26)</small>
 
 * fix: require admin for search index sync endpoint (#1180) ([2c03781](https://github.com/cnpm/cnpmcore/commit/2c03781)), closes [#1180](https://github.com/cnpm/cnpmcore/issues/1180)
