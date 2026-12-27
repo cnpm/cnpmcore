@@ -283,9 +283,14 @@ export class ChangesStreamService extends AbstractService {
       const { fullname, registryId, upstreamRev, upstreamRevRetries } = item;
       const tips = `Sync cause by stale upstream package, expected rev: ${upstreamRev}, retry: ${upstreamRevRetries}`;
       try {
-        // the package or its scope may have moved to another registry since the change
+        // since the change, the package or its scope may have moved to another registry,
+        // or a newer change may have been synced
         const registry = registryId && (await this.registryManagerService.findByRegistryId(registryId));
-        if (!registry || !(await this.needSync(registry, fullname))) {
+        const valid =
+          registry &&
+          (await this.needSync(registry, fullname)) &&
+          !(await this.packageSyncerService.isNewerRevSynced(fullname, registryId, upstreamRev));
+        if (!valid) {
           await this.delayQueueAdapter.remove(STALE_PACKAGE_QUEUE, item);
           this.logger.info('[ChangesStreamService.retryStalePackages:skip] fullname: %s, tips: %s', fullname, tips);
           continue;

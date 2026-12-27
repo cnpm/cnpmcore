@@ -11,6 +11,7 @@ import { isEmpty, isEqual } from 'lodash-es';
 import semver from 'semver';
 
 import { AbstractService } from '../../common/AbstractService.ts';
+import type { CacheAdapter } from '../../common/adapter/CacheAdapter.ts';
 import type { DelayQueueAdapter } from '../../common/adapter/DelayQueueAdapter.ts';
 import type { NPMRegistry, RegistryResponse } from '../../common/adapter/NPMRegistry.ts';
 import { PresetRegistryName, SyncDeleteMode } from '../../common/constants.ts';
@@ -48,6 +49,8 @@ export const STALE_PACKAGE_QUEUE = 'sync_stale_package';
 const STALE_PACKAGE_RETRY_DELAYS = [60_000, 5 * 60_000, 30 * 60_000];
 // don't sync again for an old version, its tarball will stay missing
 const STALE_TARBALL_MAX_AGE = 60 * 60_000;
+// in seconds, longer than the longest delay
+const SYNCED_REV_MAX_AGE = 60 * 60;
 
 type StalePackageOptions = Pick<SyncPackageTaskOptions, 'registryId' | 'upstreamRev' | 'upstreamRevRetries'>;
 export type StalePackageItem = StalePackageOptions & { fullname: string; upstreamRevRetries: number };
@@ -57,6 +60,7 @@ const UTF8MB3_RE = /[\u0020-\uD7FF\uE000-\uFFFD]/;
 interface syncDeletePkgOptions {
   task: Task;
   pkg: Package | null;
+  registry: Registry;
   logUrl: string;
   url: string;
   logs: string[];
@@ -149,6 +153,8 @@ export class PackageSyncerService extends AbstractService {
   private readonly distRepository: DistRepository;
   @Inject()
   private readonly delayQueueAdapter: DelayQueueAdapter;
+  @Inject()
+  private readonly cacheAdapter: CacheAdapter;
 
   public async createTask(fullname: string, options?: SyncPackageTaskOptions) {
     const [scope, name] = getScopeAndName(fullname);
@@ -166,6 +172,10 @@ export class PackageSyncerService extends AbstractService {
     const { registryId, upstreamRev, upstreamRevRetries = 0 } = options;
     const delay = STALE_PACKAGE_RETRY_DELAYS[upstreamRevRetries];
     if (!delay) return;
+    if (registryId && (await this.isNewerRevSynced(fullname, registryId, upstreamRev))) {
+      // that sync was before this change, so it must not cancel this retry
+      await this.cacheAdapter.delete(this.getSyncedRevKey(fullname, registryId));
+    }
     const item: StalePackageItem = { fullname, registryId, upstreamRev, upstreamRevRetries: upstreamRevRetries + 1 };
     await this.delayQueueAdapter.push(STALE_PACKAGE_QUEUE, item, delay);
     return delay;
@@ -180,6 +190,30 @@ export class PackageSyncerService extends AbstractService {
     if (!delay) return;
     logs.push(`[${isoNow()}] ⏳ ${reason}, will sync again in ${delay / 60_000} minutes`);
     return delay;
+  }
+
+  private getSyncedRevKey(fullname: string, registryId: string) {
+    return `CNPMCORE_SYNCED_REV_${registryId}_${fullname}`;
+  }
+
+  // the retries of older changes are not needed any more, they could even bring back an older manifest
+  private async saveSyncedRev(task: Task, registry: Registry, remoteData?: Buffer) {
+    const { upstreamRev, specificVersions } = task.data as SyncPackageTaskOptions;
+    if (specificVersions) return;
+    // without a complete manifest, only the change of this task is handled
+    const rev = (remoteData && getManifestRevNumber(remoteData)) || getRevNumber(upstreamRev);
+    if (!rev) return;
+    await this.cacheAdapter.set(
+      this.getSyncedRevKey(task.targetName, registry.registryId),
+      `${rev}`,
+      SYNCED_REV_MAX_AGE,
+    );
+  }
+
+  // true when a retry for upstreamRev is not needed any more
+  public async isNewerRevSynced(fullname: string, registryId: string, upstreamRev?: string) {
+    const syncedRev = await this.cacheAdapter.get(this.getSyncedRevKey(fullname, registryId));
+    return Number(syncedRev) > getRevNumber(upstreamRev);
   }
 
   public async findTask(taskId: string) {
@@ -421,7 +455,8 @@ export class PackageSyncerService extends AbstractService {
   // - ignore: 不做任何处理，直接结束任务
   // - delete: 删除包数据，包括 manifest 存储
   // - block: 软删除 将包标记为 block，用户无法直接使用
-  private async syncDeletePkg({ task, pkg, logUrl, url, logs, data }: syncDeletePkgOptions) {
+  private async syncDeletePkg({ task, pkg, registry, logUrl, url, logs, data }: syncDeletePkgOptions) {
+    await this.saveSyncedRev(task, registry, data);
     const fullname = task.targetName;
     const failEnd = `❌❌❌❌❌ ${url || fullname} ❌❌❌❌❌`;
     const syncDeleteMode: SyncDeleteMode = this.config.cnpmcore.syncDeleteMode;
@@ -710,7 +745,7 @@ data sample: ${remoteData.subarray(0, 200).toString()}`;
       // treat 404 as removed in remote registry, process by syncDeleteMode
       // https://github.com/cnpm/cnpmcore/issues/1115
       if (this.config.cnpmcore.syncDeleteOnNotFound) {
-        await this.syncDeletePkg({ task, pkg, logs, logUrl, url: remoteUrl, data: remoteData });
+        await this.syncDeletePkg({ task, pkg, registry, logs, logUrl, url: remoteUrl, data: remoteData });
         return;
       }
       // ignore 404 status
@@ -730,7 +765,7 @@ data sample: ${remoteData.subarray(0, 200).toString()}`;
     }
     // deleted or blocked
     if (status === 451) {
-      await this.syncDeletePkg({ task, pkg, logs, logUrl, url: remoteUrl, data: remoteData });
+      await this.syncDeletePkg({ task, pkg, registry, logs, logUrl, url: remoteUrl, data: remoteData });
       return;
     }
 
@@ -773,7 +808,7 @@ data sample: ${remoteData.subarray(0, 200).toString()}`;
     const failEnd = `❌❌❌❌❌ ${remoteUrl || fullname} ❌❌❌❌❌`;
 
     if (this.isRemovedInRemote(data.maintainers, timeMap, data.versions)) {
-      await this.syncDeletePkg({ task, pkg, logs, logUrl, url: remoteUrl, data: remoteData });
+      await this.syncDeletePkg({ task, pkg, registry, logs, logUrl, url: remoteUrl, data: remoteData });
       return;
     }
 
@@ -881,6 +916,7 @@ data sample: ${remoteData.subarray(0, 200).toString()}`;
     }
 
     let lastErrorMessage = '';
+    let hasStaleTarball = false;
     const dependenciesSet = new Set<string>();
     const { data: existsData } = await this.packageManagerService.listPackageFullManifests(scope, name);
     const { data: abbreviatedManifests } = await this.packageManagerService.listPackageAbbreviatedManifests(
@@ -1108,6 +1144,7 @@ data sample: ${remoteData.subarray(0, 200).toString()}`;
         lastErrorMessage = `download tarball error: ${err}`;
         logs.push(`[${isoNow()}] ❌ [${syncIndex}] Synced version ${version} fail, ${lastErrorMessage}`);
         if (delay < STALE_TARBALL_MAX_AGE) {
+          hasStaleTarball = true;
           await this._retryStaleTaskLater(task, `Tarball of version ${version} is not available`, logs);
         }
         await this.taskService.appendTaskLog(task, logs.join('\n'));
@@ -1364,6 +1401,8 @@ data sample: ${remoteData.subarray(0, 200).toString()}`;
       await this.syncDownloadData(task, pkg);
     }
 
+    await this.saveSyncedRev(task, registry, hasStaleTarball ? undefined : remoteData);
+
     // clean cache
     await this.cacheService.removeCache(fullname);
     logs.push(`[${isoNow()}] 🗑️ Clean cache`);
@@ -1427,7 +1466,7 @@ data sample: ${remoteData.subarray(0, 200).toString()}`;
     // delete the package when it is unpublished and has no maintainers or no versions
     // an unpublished package can still have maintainers, e.g. https://registry.npmjs.org/godxxx
     if (packument.isUnpublished && (maintainers.length === 0 || packument.diff([]).addedVersions.length === 0)) {
-      await this.syncDeletePkg({ task, pkg, logs, logUrl, url: remoteUrl, data: remoteData });
+      await this.syncDeletePkg({ task, pkg, registry, logs, logUrl, url: remoteUrl, data: remoteData });
       return;
     }
 
@@ -1532,6 +1571,7 @@ data sample: ${remoteData.subarray(0, 200).toString()}`;
     }
 
     let lastErrorMessage = '';
+    let hasStaleTarball = false;
     const dependenciesSet = new Set<string>();
     let existsVersions = await this.packageVersionRepository.findAllVersions(scope, name);
     // remove all versions for force sync history, only allow by admin
@@ -1645,6 +1685,7 @@ ${diff.addedVersions.length} added, ${diff.removedVersions.length} removed, calc
         lastErrorMessage = `download tarball error: ${err}`;
         logs.push(`[${isoNow()}] ❌ [${syncIndex}] Synced version ${version} fail, ${lastErrorMessage}`);
         if (delay < STALE_TARBALL_MAX_AGE) {
+          hasStaleTarball = true;
           await this._retryStaleTaskLater(task, `Tarball of version ${version} is not available`, logs);
         }
         await this.taskService.appendTaskLog(task, logs.join('\n'));
@@ -1940,6 +1981,8 @@ ${diff.addedVersions.length} added, ${diff.removedVersions.length} removed, calc
     if (syncDownloadData) {
       await this.syncDownloadData(task, pkg);
     }
+
+    await this.saveSyncedRev(task, registry, hasStaleTarball ? undefined : remoteData);
 
     // clean cache
     await this.cacheService.removeCache(fullname);

@@ -41,8 +41,8 @@ export class CacheAdapter {
     return await this.redis.getBuffer(key);
   }
 
-  async set(key: string, text: string) {
-    await this.redis.setex(key, ONE_DAY, text);
+  async set(key: string, text: string, seconds = ONE_DAY) {
+    await this.redis.setex(key, seconds, text);
   }
 
   async get(key: string) {
