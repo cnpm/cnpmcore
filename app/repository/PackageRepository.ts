@@ -1,5 +1,6 @@
 import { AccessLevel, Inject, SingletonProto } from 'egg';
 
+import { getFullname, getScopeAndName } from '../common/PackageUtil.ts';
 import type { BugVersionPackages } from '../core/entity/BugVersion.ts';
 import { Dist as DistEntity } from '../core/entity/Dist.ts';
 import { Package as PackageEntity } from '../core/entity/Package.ts';
@@ -260,6 +261,29 @@ export class PackageRepository extends AbstractRepository {
     if (packageIds.length === 0) return [];
     const models = await this.Package.find({ packageId: packageIds });
     return await Promise.all(models.map((model) => this.#convertPackageModelToEntity(model)));
+  }
+
+  // Batch variant of findPackageId, packages that don't exist are left out
+  async listPackageIdsByFullnames(fullnames: string[]): Promise<{ fullname: string; packageId: string }[]> {
+    if (fullnames.length === 0) return [];
+    const namesByScope = new Map<string, string[]>();
+    for (const fullname of fullnames) {
+      const [scope, name] = getScopeAndName(fullname);
+      const names = namesByScope.get(scope);
+      if (names) {
+        names.push(name);
+      } else {
+        namesByScope.set(scope, [name]);
+      }
+    }
+    // one query for all scopes, each condition is a range of the (scope, name) index
+    const models = await this.Package.find({
+      $or: Array.from(namesByScope, ([scope, name]) => ({ scope, name })),
+    }).select('packageId', 'scope', 'name');
+    return Array.from(models, (model) => ({
+      fullname: getFullname(model.scope, model.name),
+      packageId: model.packageId,
+    }));
   }
 
   async findPackageId(scope: string, name: string) {

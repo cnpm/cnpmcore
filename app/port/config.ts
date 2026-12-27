@@ -156,6 +156,15 @@ export interface CnpmcoreConfig {
    */
   enableTokenCidrWhitelist?: boolean;
   /**
+   * omit the changes of packages bound to a team from `/_changes`, unless the token of the request can read them.
+   * default is false: everyone sees the changes of all packages.
+   *
+   * Upgrade the downstream cnpmcore registries first. Older versions read `/_changes` without their `authToken`, so
+   * they stop getting the changes of these packages. They also ignore `last_seq`, so they can't get past 10000
+   * omitted changes in a row.
+   */
+  enablePrivateChangesFilter?: boolean;
+  /**
    * http response cache control header
    */
   enableCDN: boolean;
