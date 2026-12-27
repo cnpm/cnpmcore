@@ -23,18 +23,15 @@ export class DelayQueueAdapter {
   }
 
   /**
-   * Remove and return the items that are due, oldest first
+   * The items that are due, oldest first. They stay in the queue until `remove()`,
+   * so an item is not lost when the process stops before it is handled.
    */
-  async popDue<T>(key: string, limit = 1000): Promise<T[]> {
-    const queueName = this.getQueueName(key);
-    const members = await this.redis.zrangebyscore(queueName, '-inf', Date.now(), 'LIMIT', 0, limit);
-    const items: T[] = [];
-    for (const member of members) {
-      // another process can take the same item, only the one that removes it gets it
-      if ((await this.redis.zrem(queueName, member)) === 1) {
-        items.push(JSON.parse(member) as T);
-      }
-    }
-    return items;
+  async findDue<T>(key: string, limit = 1000): Promise<T[]> {
+    const members = await this.redis.zrangebyscore(this.getQueueName(key), '-inf', Date.now(), 'LIMIT', 0, limit);
+    return members.map((member) => JSON.parse(member) as T);
+  }
+
+  async remove<T>(key: string, item: T) {
+    await this.redis.zrem(this.getQueueName(key), JSON.stringify(item));
   }
 }

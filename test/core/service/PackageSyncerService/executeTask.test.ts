@@ -12,7 +12,11 @@ import { getScopeAndName } from '../../../../app/common/PackageUtil.ts';
 import { PackageTag } from '../../../../app/core/entity/PackageTag.ts';
 import { PackageVersionManifest } from '../../../../app/core/entity/PackageVersionManifest.ts';
 import type { Registry } from '../../../../app/core/entity/Registry.ts';
-import { type CreateHookTask, Task as TaskEntity } from '../../../../app/core/entity/Task.ts';
+import {
+  type CreateHookTask,
+  type SyncPackageTaskOptions,
+  Task as TaskEntity,
+} from '../../../../app/core/entity/Task.ts';
 import { PACKAGE_UNPUBLISHED, PACKAGE_VERSION_ADDED } from '../../../../app/core/event/index.ts';
 import { CacheService } from '../../../../app/core/service/CacheService.ts';
 import { PackageManagerService } from '../../../../app/core/service/PackageManagerService.ts';
@@ -674,7 +678,7 @@ describe('test/core/service/PackageSyncerService/executeTask.test.ts', () => {
         assert.equal(await retryAfter(60 * minute), 0);
       });
 
-      it('should continue with the next package when a task can not be created', async () => {
+      it('should keep a package in the queue when its task can not be created', async () => {
         for (const fullname of ['foo', 'bar']) {
           await packageSyncerService.retryStalePackageLater(fullname, { upstreamRev: '2-abc' });
         }
@@ -684,6 +688,43 @@ describe('test/core/service/PackageSyncerService/executeTask.test.ts', () => {
         app.expectLog('[PackageSyncerService.retryStalePackages:error]');
         assert.ok(await packageSyncerService.findExecuteTask());
         assert.equal(await packageSyncerService.findExecuteTask(), null);
+
+        assert.equal(await retryAfter(2 * minute), 1);
+        assert.ok(await packageSyncerService.findExecuteTask());
+        assert.equal(await retryAfter(60 * minute), 0);
+      });
+
+      it('should drop a package that moved to another registry', async () => {
+        await TestUtil.createPackage({ name: '@cnpm/foo' });
+        await PackageModel.update({ scope: '@cnpm', name: 'foo' }, { registryId: 'other' });
+        await packageSyncerService.retryStalePackageLater('@cnpm/foo', { registryId: 'mock', upstreamRev: '2-abc' });
+        assert.equal(await retryAfter(2 * minute), 1);
+        assert.equal(await packageSyncerService.findExecuteTask(), null);
+        assert.equal(await retryAfter(60 * minute), 0);
+      });
+
+      it('should wait once more when an earlier task is not finished', async () => {
+        const options = { upstreamRev: '2-abc' };
+        await packageSyncerService.createTask(name, { upstreamRev: '1-abc' });
+        await packageSyncerService.retryStalePackageLater(name, options);
+        // waiting task for another rev
+        assert.equal(await retryAfter(2 * minute), 1);
+        assert.equal(await retryAfter(2 * minute), 0);
+        // processing task, it may have read the old document already
+        const task = await packageSyncerService.findExecuteTask();
+        assert.ok(task);
+        assert.equal(await retryAfter(4 * minute), 1);
+        await taskService.finishTask(task, TaskState.Success, '');
+        assert.equal(await packageSyncerService.findExecuteTask(), null);
+
+        assert.equal(await retryAfter(6 * minute), 1);
+        const retryTask = await packageSyncerService.findExecuteTask();
+        assert.ok(retryTask);
+        assert.notEqual(retryTask.taskId, task.taskId);
+        const data = retryTask.data as SyncPackageTaskOptions;
+        assert.equal(data.upstreamRev, '2-abc');
+        assert.equal(data.upstreamRevRetries, 1);
+        assert.equal(await retryAfter(60 * minute), 0);
       });
     });
 

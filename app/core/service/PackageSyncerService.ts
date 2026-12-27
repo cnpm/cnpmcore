@@ -50,6 +50,7 @@ const STALE_PACKAGE_RETRY_DELAYS = [60_000, 5 * 60_000, 30 * 60_000];
 const STALE_TARBALL_MAX_AGE = 60 * 60_000;
 
 type StalePackageOptions = Pick<SyncPackageTaskOptions, 'registryId' | 'upstreamRev' | 'upstreamRevRetries'>;
+type StalePackageItem = StalePackageOptions & { fullname: string; upstreamRevRetries: number };
 
 const UTF8MB3_RE = /[\u0020-\uD7FF\uE000-\uFFFD]/;
 
@@ -164,11 +165,8 @@ export class PackageSyncerService extends AbstractService {
     const { registryId, upstreamRev, upstreamRevRetries = 0 } = options;
     const delay = STALE_PACKAGE_RETRY_DELAYS[upstreamRevRetries];
     if (!delay) return;
-    await this.delayQueueAdapter.push(
-      STALE_PACKAGE_QUEUE,
-      { fullname, registryId, upstreamRev, upstreamRevRetries: upstreamRevRetries + 1 },
-      delay,
-    );
+    const item: StalePackageItem = { fullname, registryId, upstreamRev, upstreamRevRetries: upstreamRevRetries + 1 };
+    await this.delayQueueAdapter.push(STALE_PACKAGE_QUEUE, item, delay);
     return delay;
   }
 
@@ -181,25 +179,44 @@ export class PackageSyncerService extends AbstractService {
     logs.push(`[${isoNow()}] ⏳ ${reason}, will sync again in ${delay / 60_000} minutes`);
   }
 
-  // create the sync tasks of the packages that are due now
+  // create the sync tasks of the packages that are due now, only one process should run it at a time
   public async retryStalePackages() {
-    const items = await this.delayQueueAdapter.popDue<StalePackageOptions & { fullname: string }>(STALE_PACKAGE_QUEUE);
-    for (const { fullname, ...options } of items) {
+    const items = await this.delayQueueAdapter.findDue<StalePackageItem>(STALE_PACKAGE_QUEUE);
+    for (const item of items) {
+      const { fullname, ...options } = item;
+      const { upstreamRev, upstreamRevRetries } = options;
       try {
         const task = await this.createTask(fullname, {
           ...options,
           authorIp: HOST_NAME,
           authorId: 'PackageSyncerService',
           skipDependencies: true,
-          tips: `Sync cause by stale upstream package, expected rev: ${options.upstreamRev}, retry: ${options.upstreamRevRetries}`,
+          tips: `Sync cause by stale upstream package, expected rev: ${upstreamRev}, retry: ${upstreamRevRetries}`,
         });
+        const data = task.data as SyncPackageTaskOptions;
+        const merged = data.upstreamRev !== upstreamRev || data.upstreamRevRetries !== upstreamRevRetries;
+        if (merged) {
+          // an earlier task is not finished, it may have read the old document already: wait once more
+          await this.delayQueueAdapter.push(
+            STALE_PACKAGE_QUEUE,
+            item,
+            STALE_PACKAGE_RETRY_DELAYS[upstreamRevRetries - 1],
+          );
+        } else {
+          await this.delayQueueAdapter.remove(STALE_PACKAGE_QUEUE, item);
+        }
         this.logger.info(
-          '[PackageSyncerService.retryStalePackages:createTask] taskId: %s, targetName: %s, options: %j',
+          '[PackageSyncerService.retryStalePackages:createTask] taskId: %s, targetName: %s, merged: %s, options: %j',
           task.taskId,
           fullname,
+          merged,
           options,
         );
       } catch (err) {
+        if (err instanceof RegistryNotMatchError) {
+          await this.delayQueueAdapter.remove(STALE_PACKAGE_QUEUE, item);
+        }
+        // other errors: the item is still in the queue, the next run tries it again
         this.logger.error('[PackageSyncerService.retryStalePackages:error] targetName: %s, error: %s', fullname, err);
       }
     }

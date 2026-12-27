@@ -12,37 +12,34 @@ describe('test/common/adapter/DelayQueueAdapter.test.ts', () => {
     delayQueueAdapter = await app.getEggObject(DelayQueueAdapter);
   });
 
-  it('should only pop the items that are due, oldest first', async () => {
-    assert.deepEqual(await delayQueueAdapter.popDue(key), []);
+  it('should only find the items that are due, oldest first', async () => {
+    assert.deepEqual(await delayQueueAdapter.findDue(key), []);
     await delayQueueAdapter.push(key, { id: 'later' }, 60_000);
     await delayQueueAdapter.push(key, { id: 'second' }, -1000);
     await delayQueueAdapter.push(key, { id: 'first' }, -2000);
-    assert.deepEqual(await delayQueueAdapter.popDue(key), [{ id: 'first' }, { id: 'second' }]);
-    assert.deepEqual(await delayQueueAdapter.popDue(key), []);
+    assert.deepEqual(await delayQueueAdapter.findDue(key), [{ id: 'first' }, { id: 'second' }]);
   });
 
-  it('should limit the popped items', async () => {
+  it('should keep an item until it is removed', async () => {
+    await delayQueueAdapter.push(key, { id: 'a', none: undefined }, -2000);
+    await delayQueueAdapter.push(key, { id: 'b' }, -1000);
+    const [item] = await delayQueueAdapter.findDue(key);
+    assert.deepEqual(await delayQueueAdapter.findDue(key), [{ id: 'a' }, { id: 'b' }]);
+    await delayQueueAdapter.remove(key, item);
+    assert.deepEqual(await delayQueueAdapter.findDue(key), [{ id: 'b' }]);
+  });
+
+  it('should limit the items', async () => {
     await delayQueueAdapter.push(key, 'a', -2000);
     await delayQueueAdapter.push(key, 'b', -1000);
-    assert.deepEqual(await delayQueueAdapter.popDue(key, 1), ['a']);
-    assert.deepEqual(await delayQueueAdapter.popDue(key, 1), ['b']);
+    assert.deepEqual(await delayQueueAdapter.findDue(key, 1), ['a']);
   });
 
   it('should move the due time when the same item is pushed again', async () => {
     await delayQueueAdapter.push(key, 'a', -1000);
     await delayQueueAdapter.push(key, 'a', 60_000);
-    assert.deepEqual(await delayQueueAdapter.popDue(key), []);
+    assert.deepEqual(await delayQueueAdapter.findDue(key), []);
     await delayQueueAdapter.push(key, 'a', -1000);
-    assert.deepEqual(await delayQueueAdapter.popDue(key), ['a']);
-  });
-
-  it('should pop an item only once when processes run at the same time', async () => {
-    const ids = Array.from({ length: 20 }, (_, i) => i);
-    for (const id of ids) await delayQueueAdapter.push(key, id, id - 1000);
-    const results = await Promise.all([delayQueueAdapter.popDue<number>(key), delayQueueAdapter.popDue<number>(key)]);
-    assert.deepEqual(
-      results.flat().sort((a, b) => a - b),
-      ids,
-    );
+    assert.deepEqual(await delayQueueAdapter.findDue(key), ['a']);
   });
 });
