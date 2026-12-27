@@ -207,6 +207,26 @@ describe('test/port/controller/TokenController/createToken.test.ts', () => {
         assert.ok(dayjs(granularToken?.lastUsedAt).isAfter(start));
       });
 
+      it('should validate cidr_whitelist only when it is checked', async () => {
+        const options = { expires: 30, cidr_whitelist: ['10.0.0.*'] };
+        await app
+          .httpRequest()
+          .post('/-/npm/v1/tokens/gat')
+          .send({ ...options, name: 'not-checked' })
+          .expect(200);
+
+        mock(app.config.cnpmcore, 'enableTokenCidrWhitelist', true);
+        const res = await app
+          .httpRequest()
+          .post('/-/npm/v1/tokens/gat')
+          .send({ ...options, name: 'checked' })
+          .expect(422);
+        assert.equal(
+          res.body.error,
+          '[UNPROCESSABLE_ENTITY] cidr_whitelist: "10.0.0.*" is not an IP address or a CIDR range',
+        );
+      });
+
       it('should check for uniq name', async () => {
         await TestUtil.createPackage({ name: '@cnpm/banana' });
         await app
@@ -238,7 +258,43 @@ describe('test/port/controller/TokenController/createToken.test.ts', () => {
   });
 });
 
+describe('cidr_whitelist without enableTokenCidrWhitelist', () => {
+  it('should store the list and not check it by default', async () => {
+    assert.equal(app.config.cnpmcore.enableTokenCidrWhitelist, false);
+    const user = await TestUtil.createUser({ name: 'cidr-default-user' });
+    // 10.0.0.* is not a valid entry, older versions accept it
+    const cidrWhitelist = ['10.255.255.1/32', '10.0.0.*'];
+    const createRes = await app
+      .httpRequest()
+      .post('/-/npm/v1/tokens')
+      .set('authorization', user.authorization)
+      .send({ password: user.password, cidr_whitelist: cidrWhitelist })
+      .expect(200);
+    assert.deepEqual(createRes.body.cidr_whitelist, cidrWhitelist);
+    const authorization = `Bearer ${createRes.body.token}`;
+
+    await app.httpRequest().get('/-/whoami').set('authorization', authorization).expect(200);
+    // a proxy without maxIpsCount doesn't matter either
+    mock(app.config, 'proxy', true);
+    await app
+      .httpRequest()
+      .get('/-/whoami')
+      .set('authorization', authorization)
+      .set('x-forwarded-for', '192.0.2.1')
+      .expect(200);
+
+    // enabling it applies to the tokens that already exist
+    mock(app.config, 'proxy', false);
+    mock(app.config.cnpmcore, 'enableTokenCidrWhitelist', true);
+    await app.httpRequest().get('/-/whoami').set('authorization', authorization).expect(403);
+  });
+});
+
 describe('cidr_whitelist enforcement', () => {
+  beforeEach(() => {
+    mock(app.config.cnpmcore, 'enableTokenCidrWhitelist', true);
+  });
+
   it('should 403 when client IP is outside token cidr_whitelist', async () => {
     const user = await TestUtil.createUser({ name: 'cidr-enforce-user' });
     const createRes = await app
@@ -349,7 +405,10 @@ describe('cidr_whitelist enforcement', () => {
         .set('authorization', user.authorization)
         .send({ password: user.password, cidr_whitelist: ['127.0.0.1', entry] })
         .expect(422);
-      assert.match(res.body.error, /INVALID_PARAM/);
+      assert.equal(
+        res.body.error,
+        `[UNPROCESSABLE_ENTITY] cidr_whitelist: "${entry}" is not an IP address or a CIDR range`,
+      );
     }
   });
 
