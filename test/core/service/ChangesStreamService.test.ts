@@ -222,6 +222,23 @@ describe('test/core/service/ChangesStreamService.test.ts', () => {
       ]);
     });
 
+    it('should read a change again when its retry can not be scheduled', async () => {
+      app.mockHttpclient(/https:\/\/replicate\.npmjs\.com/, {
+        data: {
+          results: [
+            { seq: 2, id: 'foo', changes: [{ rev: '1-a' }] },
+            // merged into the waiting task of the first change
+            { seq: 3, id: 'foo', changes: [{ rev: '2-b' }] },
+            { seq: 4, id: 'bar', changes: [{ rev: '1-c' }] },
+          ],
+        },
+      });
+      mock.errorOnce(PackageSyncerService.prototype, 'retryStalePackageLater', 'mock redis error');
+      await assert.rejects(changesStreamService.executeSync('1', task), /mock redis error/);
+      assert.equal(task.data.since, '2');
+      assert.equal(await taskRepository.findTaskByTargetName('bar', TaskType.SyncPackage), null);
+    });
+
     it('should update since even not taskCount', async () => {
       mock(ChangesStreamService.prototype, 'needSync', async () => {
         return false;

@@ -216,8 +216,9 @@ export class ChangesStreamService extends AbstractService {
       if (valid) {
         taskCount++;
         const tips = `Sync cause by changes_stream(${registry.changeStream}) update seq: ${seq}`;
+        let syncTask: Task;
         try {
-          const task = await this.packageSyncerService.createTask(fullname, {
+          syncTask = await this.packageSyncerService.createTask(fullname, {
             authorIp: HOST_NAME,
             authorId: 'ChangesStreamService',
             registryId: registry.registryId,
@@ -226,18 +227,10 @@ export class ChangesStreamService extends AbstractService {
             upstreamDeleted: deleted,
             tips,
           });
-          // the change was merged into an earlier task, which may read the document before the change is visible
-          if (rev && (task.data as SyncPackageTaskOptions).upstreamRev !== rev) {
-            await this.packageSyncerService.retryStalePackageLater(fullname, {
-              registryId: registry.registryId,
-              upstreamRev: rev,
-              upstreamDeleted: deleted,
-            });
-          }
           this.logger.info(
             '[ChangesStreamService.createTask:success] fullname: %s, task: %s, tips: %s',
             fullname,
-            task.id,
+            syncTask.id,
             tips,
           );
         } catch (err) {
@@ -259,6 +252,15 @@ export class ChangesStreamService extends AbstractService {
           );
           this.logger.error(err);
           continue;
+        }
+        // the change was merged into an earlier task, which may read the document before the change is visible.
+        // An error stops the stream here, so it reads this change again.
+        if (rev && (syncTask.data as SyncPackageTaskOptions).upstreamRev !== rev) {
+          await this.packageSyncerService.retryStalePackageLater(fullname, {
+            registryId: registry.registryId,
+            upstreamRev: rev,
+            upstreamDeleted: deleted,
+          });
         }
       }
       // 实时更新 task 信息
@@ -288,8 +290,11 @@ export class ChangesStreamService extends AbstractService {
   public async retryStalePackages() {
     const items = await this.delayQueueAdapter.findDue<StalePackageItem>(STALE_PACKAGE_QUEUE);
     for (const item of items) {
-      const { fullname, registryId, upstreamRev, upstreamRevRetries, upstreamDeleted } = item;
-      const tips = `Sync cause by stale upstream package, expected rev: ${upstreamRev}, retry: ${upstreamRevRetries}`;
+      const { fullname, ...options } = item;
+      const { registryId, upstreamRev, upstreamRevRetries, upstreamNotFoundCheck } = options;
+      const tips = upstreamNotFoundCheck
+        ? `Sync cause by missing upstream package, check: ${upstreamNotFoundCheck}`
+        : `Sync cause by stale upstream package, expected rev: ${upstreamRev}, retry: ${upstreamRevRetries}`;
       try {
         // the package or its scope may have moved to another registry since the change
         const registry = registryId && (await this.registryManagerService.findByRegistryId(registryId));
@@ -299,17 +304,17 @@ export class ChangesStreamService extends AbstractService {
           continue;
         }
         const task = await this.packageSyncerService.createTask(fullname, {
+          ...options,
           authorIp: HOST_NAME,
           authorId: 'ChangesStreamService',
-          registryId,
           skipDependencies: true,
-          upstreamRev,
-          upstreamRevRetries,
-          upstreamDeleted,
           tips,
         });
         const data = task.data as SyncPackageTaskOptions;
-        const merged = data.upstreamRev !== upstreamRev || data.upstreamRevRetries !== upstreamRevRetries;
+        const merged =
+          data.upstreamRev !== upstreamRev ||
+          data.upstreamRevRetries !== upstreamRevRetries ||
+          data.upstreamNotFoundCheck !== upstreamNotFoundCheck;
         if (merged) {
           // an earlier task is not finished, it may have read the old document already: wait once more
           await this.packageSyncerService.postponeStalePackage(item);

@@ -47,8 +47,11 @@ import type { UserService } from './UserService.ts';
 // a new version can be 404, or the manifest can be an older one.
 export const STALE_PACKAGE_QUEUE = 'sync_stale_package';
 const STALE_PACKAGE_RETRY_DELAYS = [60_000, 5 * 60_000, 30 * 60_000];
-// the last delay must be longer than an outage of the registry, because the package is removed after it
-const NOT_FOUND_PACKAGE_RETRY_DELAYS = [...STALE_PACKAGE_RETRY_DELAYS, 24 * 60 * 60_000];
+// time after the first 404 of a package. The last one must be longer than an outage of the registry,
+// because the package is removed when it is still missing then
+const NOT_FOUND_PACKAGE_CHECKS = [60_000, 6 * 60_000, 36 * 60_000, 24 * 60 * 60_000];
+// in seconds, longer than the last check can be late
+const NOT_FOUND_SINCE_MAX_AGE = 7 * 24 * 60 * 60;
 // don't sync again for an old version, its tarball will stay missing
 const STALE_TARBALL_MAX_AGE = 60 * 60_000;
 // in seconds, the registry only returns an older manifest for some minutes after a change
@@ -56,9 +59,9 @@ const MANIFEST_REV_MAX_AGE = 60 * 60;
 
 type StalePackageOptions = Pick<
   SyncPackageTaskOptions,
-  'registryId' | 'upstreamRev' | 'upstreamRevRetries' | 'upstreamDeleted'
+  'registryId' | 'specificVersions' | 'upstreamRev' | 'upstreamRevRetries' | 'upstreamDeleted' | 'upstreamNotFoundCheck'
 >;
-export type StalePackageItem = StalePackageOptions & { fullname: string; upstreamRevRetries: number };
+export type StalePackageItem = StalePackageOptions & { fullname: string };
 
 const UTF8MB3_RE = /[\u0020-\uD7FF\uE000-\uFFFD]/;
 
@@ -98,9 +101,13 @@ function formatPackageVersionSizesExceeded(exceededLimits: PackageVersionSizeLim
   return exceededLimits.map(({ name, value }) => `${name}: ${value}`).join(', ');
 }
 
+// cnpmcore returns `{id}-{packageId}` as _rev, that is not a revision
+const CNPMCORE_REV_RE = /^\d+-[\da-f]{24}$/;
+
 // 3-be3a014aab8e379ba28a28adb8e10142 => 3
 function getRevNumber(rev: unknown) {
-  return typeof rev === 'string' ? Number.parseInt(rev, 10) : Number.NaN;
+  if (typeof rev !== 'string' || CNPMCORE_REV_RE.test(rev)) return Number.NaN;
+  return Number.parseInt(rev, 10);
 }
 
 function getManifestRevNumber(data: Buffer) {
@@ -172,21 +179,10 @@ export class PackageSyncerService extends AbstractService {
 
   // ChangesStreamService.retryStalePackages() creates the task when the delay is over
   // returns the delay, or undefined when there were enough retries
-  public async retryStalePackageLater(
-    fullname: string,
-    options: StalePackageOptions,
-    delays = STALE_PACKAGE_RETRY_DELAYS,
-  ) {
+  public async retryStalePackageLater(fullname: string, options: StalePackageOptions) {
     const { registryId, upstreamRev, upstreamRevRetries = 0, upstreamDeleted } = options;
-    const delay = delays[upstreamRevRetries];
+    const delay = STALE_PACKAGE_RETRY_DELAYS[upstreamRevRetries];
     if (!delay) return;
-    if (!upstreamRevRetries && registryId) {
-      const manifestRev = await this.getLastManifestRev(fullname, registryId);
-      // that manifest is from before this change, the rev has started again
-      if (manifestRev > getRevNumber(upstreamRev)) {
-        await this.cacheAdapter.delete(this.getManifestRevKey(fullname, registryId));
-      }
-    }
     const item: StalePackageItem = {
       fullname,
       registryId,
@@ -211,6 +207,36 @@ export class PackageSyncerService extends AbstractService {
     if (!delay) return;
     logs.push(`[${isoNow()}] ⏳ ${reason}, will sync again in ${delay / 60_000} minutes`);
     return delay;
+  }
+
+  // the registry returned 404 for a package that we have, that can also be a delay or an outage of the registry
+  // returns the delay, or undefined when the package is missing for so long that it can be removed
+  private async checkMissingPackageLater(fullname: string, registryId: string, options: SyncPackageTaskOptions) {
+    const key = this.getNotFoundSinceKey(fullname, registryId);
+    let since = Number(await this.cacheAdapter.get(key));
+    if (!since) {
+      since = Date.now();
+      await this.cacheAdapter.set(key, `${since}`, NOT_FOUND_SINCE_MAX_AGE);
+    }
+    const age = Date.now() - since;
+    const index = NOT_FOUND_PACKAGE_CHECKS.findIndex((check) => check > age);
+    if (index === -1) return;
+    const { specificVersions, upstreamRev, upstreamRevRetries } = options;
+    const item: StalePackageItem = {
+      fullname,
+      registryId,
+      specificVersions,
+      upstreamRev,
+      upstreamRevRetries,
+      upstreamNotFoundCheck: index + 1,
+    };
+    const delay = NOT_FOUND_PACKAGE_CHECKS[index] - age;
+    await this.delayQueueAdapter.push(STALE_PACKAGE_QUEUE, item, delay);
+    return delay;
+  }
+
+  private getNotFoundSinceKey(fullname: string, registryId: string) {
+    return `CNPMCORE_NOT_FOUND_SINCE_${registryId}_${fullname}`;
   }
 
   private getManifestRevKey(fullname: string, registryId: string) {
@@ -729,12 +755,16 @@ data sample: ${remoteData.subarray(0, 200).toString()}`;
       return;
     }
 
-    // the registry has not caught up with its changes stream yet, sync again later
-    const { upstreamRev, upstreamRevRetries, upstreamDeleted } = task.data as SyncPackageTaskOptions;
     const { registryId } = registry;
+    if (status === 200) {
+      await this.cacheAdapter.delete(this.getNotFoundSinceKey(fullname, registryId));
+    }
+
+    // the registry has not caught up with its changes stream yet, sync again later
+    const { upstreamRev, upstreamDeleted } = task.data as SyncPackageTaskOptions;
     const manifestRev = getManifestRevNumber(remoteData);
-    // a newer change may have been synced while this retry was waiting
-    const lastManifestRev = upstreamRevRetries ? await this.getLastManifestRev(fullname, registryId) : 0;
+    // another task may have read a newer manifest already
+    const lastManifestRev = await this.getLastManifestRev(fullname, registryId);
     const isOlderThanLast = manifestRev < lastManifestRev;
     if (isOlderThanLast || manifestRev < getRevNumber(upstreamRev)) {
       const reason = `Upstream has not reached rev ${isOlderThanLast ? lastManifestRev : upstreamRev}`;
@@ -759,16 +789,13 @@ data sample: ${remoteData.subarray(0, 200).toString()}`;
     if (status === 404) {
       const { syncDeleteOnNotFound, syncDeleteMode } = this.config.cnpmcore;
       let delay: number | undefined;
-      if (!upstreamDeleted) {
-        // the changes stream did not announce a removal, so the 404 can also be a delay or an outage of the registry:
-        // only remove the package when it is still missing after the last retry
+      // the package was published again when a newer manifest was used since
+      if (upstreamDeleted && !(lastManifestRev > getRevNumber(upstreamRev))) {
+        await this.saveManifestRev(fullname, registryId, getRevNumber(upstreamRev));
+      } else {
         const canRemove = syncDeleteOnNotFound && syncDeleteMode !== SyncDeleteMode.ignore;
         if (canRemove && (await this.packageVersionRepository.findAllVersions(scope, name)).length > 0) {
-          delay = await this.retryStalePackageLater(
-            fullname,
-            { registryId, upstreamRev, upstreamRevRetries },
-            NOT_FOUND_PACKAGE_RETRY_DELAYS,
-          );
+          delay = await this.checkMissingPackageLater(fullname, registryId, task.data as SyncPackageTaskOptions);
         } else {
           await this._retryStaleTaskLater(task, `Upstream has not reached rev ${upstreamRev}`, logs);
         }
@@ -776,7 +803,6 @@ data sample: ${remoteData.subarray(0, 200).toString()}`;
       // treat 404 as removed in remote registry, process by syncDeleteMode
       // https://github.com/cnpm/cnpmcore/issues/1115
       if (syncDeleteOnNotFound && !delay) {
-        await this.saveManifestRev(fullname, registryId, getRevNumber(upstreamRev));
         await this.syncDeletePkg({ task, pkg, logs, logUrl, url: remoteUrl, data: remoteData });
         return;
       }
@@ -785,8 +811,9 @@ data sample: ${remoteData.subarray(0, 200).toString()}`;
       task.error = `Package not found, status 404, data size: ${remoteData.length}, data sample: ${remoteData.subarray(0, 200).toString()}`;
       logs.push(`[${isoNow()}] ❌ ${task.error}, log: ${logUrl}`);
       if (delay) {
+        const minutes = Math.ceil(delay / 60_000);
         logs.push(
-          `[${isoNow()}] ⏳ Keep the package, will check again in ${delay / 60_000} minutes before removing it`,
+          `[${isoNow()}] ⏳ Keep the package until it is missing for 24 hours, will check again in ${minutes} minutes`,
         );
       }
       logs.push(`[${isoNow()}] ❌ Synced ${fullname} fail, ${task.error}, log: ${logUrl}`);
@@ -806,7 +833,8 @@ data sample: ${remoteData.subarray(0, 200).toString()}`;
       await this.syncDeletePkg({ task, pkg, logs, logUrl, url: remoteUrl, data: remoteData });
       return;
     }
-    await this.saveManifestRev(fullname, registryId, manifestRev);
+    // the document of an unpublished package can be without _rev
+    await this.saveManifestRev(fullname, registryId, manifestRev || getRevNumber(upstreamRev));
 
     logs.push(`[${isoNow()}] HTTP [${status}] body size: ${remoteData.length}, timing: ${JSON.stringify(res.timing)}`);
 

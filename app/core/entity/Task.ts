@@ -51,6 +51,8 @@ export interface SyncPackageTaskOptions {
   upstreamRevRetries?: number;
   // the changes stream announced that the package was deleted
   upstreamDeleted?: boolean;
+  // number of the check, when an earlier task got 404 for the package
+  upstreamNotFoundCheck?: number;
 }
 
 export interface UpdateProxyCacheTaskOptions {
@@ -79,6 +81,7 @@ export interface CreateSyncPackageTaskData extends TaskBaseData {
   upstreamRev?: string;
   upstreamRevRetries?: number;
   upstreamDeleted?: boolean;
+  upstreamNotFoundCheck?: number;
 }
 
 export interface CreateUpdateProxyCacheTaskData extends TaskBaseData {
@@ -175,6 +178,7 @@ export class Task<T extends TaskBaseData = TaskBaseData> extends Entity {
         upstreamRev: options?.upstreamRev,
         upstreamRevRetries: options?.upstreamRevRetries,
         upstreamDeleted: options?.upstreamDeleted,
+        upstreamNotFoundCheck: options?.upstreamNotFoundCheck,
       },
     };
     const task = this.create(data);
