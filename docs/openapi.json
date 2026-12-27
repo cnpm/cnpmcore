@@ -1083,8 +1083,9 @@
         }
       ],
       "put": {
-        "tags": ["Search"],
+        "tags": ["Search", "Administration"],
         "summary": "Synchronize a package into search",
+        "description": "Requires the token of an administrator.",
         "operationId": "syncSearchPackage",
         "security": [
           {
@@ -1104,8 +1105,9 @@
         }
       },
       "delete": {
-        "tags": ["Search"],
+        "tags": ["Search", "Administration"],
         "summary": "Delete a package from search",
+        "description": "Requires the token of an administrator.",
         "operationId": "deleteSearchPackage",
         "security": [
           {
@@ -2123,7 +2125,7 @@
         }
       }
     },
-    "/v1/hooks": {
+    "/-/npm/v1/hooks": {
       "get": {
         "tags": ["Hook"],
         "summary": "List hooks",
@@ -2157,7 +2159,7 @@
         }
       }
     },
-    "/v1/hooks/hook": {
+    "/-/npm/v1/hooks/hook": {
       "post": {
         "tags": ["Hook"],
         "summary": "Create a hook",
@@ -2183,7 +2185,7 @@
         }
       }
     },
-    "/v1/hooks/hook/{id}": {
+    "/-/npm/v1/hooks/hook/{id}": {
       "parameters": [
         {
           "$ref": "#/components/parameters/Id"

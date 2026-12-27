@@ -18,7 +18,7 @@ type HttpMethod = HttpClientRequestOptions['method'];
 
 const INSTANCE_NAME = 'npmRegistry';
 
-export type RegistryResponse<T = any> = { method: HttpMethod } & HttpClientResponse<T>;
+export type RegistryResponse<T = unknown> = { method: HttpMethod } & HttpClientResponse<T>;
 
 @ContextProto({
   name: INSTANCE_NAME,
@@ -89,15 +89,31 @@ export class NPMRegistry {
   // app.put('/:name/sync', sync.sync);
   public async createSyncTask(
     fullname: string,
-    optionalConfig?: { remoteAuthToken?: string },
-  ): Promise<RegistryResponse> {
+    optionalConfig?: { remoteAuthToken?: string; specificVersions?: string[] },
+  ): Promise<RegistryResponse<{ ok: boolean; logId?: string }>> {
+    if (optionalConfig?.specificVersions) {
+      return await this.createSyncTaskWithToken(fullname, optionalConfig);
+    }
     const authorization = this.genAuthorizationHeader(optionalConfig?.remoteAuthToken);
     const url = `${this.registry}/${encodeURIComponent(fullname)}/sync?sync_upstream=true&nodeps=true`;
-    // {
-    //   ok: true,
-    //   logId: logId
-    // };
     return await this.requestJSON('PUT', url, undefined, { authorization });
+  }
+
+  // app.put('/-/package/:name/syncs'), sync all versions without `specificVersions`
+  public async createSyncTaskWithToken(
+    fullname: string,
+    optionalConfig?: { remoteAuthToken?: string; specificVersions?: string[] },
+  ): Promise<RegistryResponse<{ ok: boolean; logId?: string }>> {
+    const authorization = this.genAuthorizationHeader(optionalConfig?.remoteAuthToken);
+    const url = `${this.registry}/-/package/${encodeURIComponent(fullname)}/syncs`;
+    const specificVersions = optionalConfig?.specificVersions && JSON.stringify(optionalConfig.specificVersions);
+    const response = await this.requestJSON<{ ok: boolean; id?: string }>(
+      'PUT',
+      url,
+      { skipDependencies: true, specificVersions },
+      { headers: { authorization }, contentType: 'json' },
+    );
+    return { ...response, data: { ...response.data, logId: response.data?.id } };
   }
 
   // app.get('/:name/sync/log/:id', sync.getSyncLog);
@@ -111,7 +127,7 @@ export class NPMRegistry {
     const url = `${this.registry}/${encodeURIComponent(fullname)}/sync/log/${id}?offset=${offset}`;
     // { ok: true, syncDone: boolean, log: string, logUrl: string, error?: string }
     // https://registry.npmmirror.com/viewport-cli/sync/log/6943749899c5663aad8a534c
-    return await this.requestJSON('GET', url, undefined, { authorization });
+    return await this.requestJSON('GET', url, undefined, { headers: { authorization } });
   }
 
   public async getDownloadRanges(
@@ -120,18 +136,18 @@ export class NPMRegistry {
     start: string,
     end: string,
     optionalConfig?: { remoteAuthToken?: string },
-  ): Promise<RegistryResponse> {
+  ): Promise<RegistryResponse<{ downloads?: { day: string; downloads: number }[] }>> {
     const authorization = this.genAuthorizationHeader(optionalConfig?.remoteAuthToken);
     const url = `${registry}/downloads/range/${start}:${end}/${encodeURIComponent(fullname)}`;
     return await this.requestJSON('GET', url, undefined, { authorization });
   }
 
-  private async requestJSON(
+  private async requestJSON<T>(
     method: HttpMethod,
     url: string,
     params?: object,
     options?: object,
-  ): Promise<RegistryResponse> {
+  ): Promise<RegistryResponse<T>> {
     return await this.request(method, url, params, {
       ...options,
       dataType: 'json',
@@ -150,8 +166,13 @@ export class NPMRegistry {
     });
   }
 
-  private async request(method: HttpMethod, url: string, params?: object, options?: object): Promise<RegistryResponse> {
-    const res = (await this.httpClient.request(url, {
+  private async request<T>(
+    method: HttpMethod,
+    url: string,
+    params?: object,
+    options?: object,
+  ): Promise<RegistryResponse<T>> {
+    const res = await this.httpClient.request<T>(url, {
       method,
       data: params,
       timing: true,
@@ -160,7 +181,7 @@ export class NPMRegistry {
       followRedirect: true,
       gzip: true,
       ...options,
-    })) as HttpClientResponse;
+    });
     this.logger.info('[NPMRegistry:request] %s %s, status: %s', method, url, res.status);
     return {
       method,

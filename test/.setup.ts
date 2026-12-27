@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, vi } from 'vite-plus/test';
+import { afterAll, afterEach, beforeEach, vi } from 'vite-plus/test';
 
 import { PackageManagerService } from '../app/core/service/PackageManagerService.ts';
 import { TestUtil } from './TestUtil.ts';
@@ -7,6 +7,7 @@ import { TestUtil } from './TestUtil.ts';
 vi.setConfig({ hookTimeout: 60_000 });
 
 beforeEach(async () => {
+  await TestUtil.setupWorker();
   // don't show console log on unittest by default
   TestUtil.app.loggers.disableConsole();
   // capture logs in memory for parallel test isolation (avoids shared log file race conditions)
@@ -24,3 +25,5 @@ afterEach(async () => {
   }
   // mock.restore() handled by @eggjs/mock/setup_vitest
 });
+
+afterAll(() => TestUtil.cleanupFixtures());

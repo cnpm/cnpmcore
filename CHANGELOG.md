@@ -1,5 +1,104 @@
 # Changelog
 
+## <small>4.37.17 (2026-12-26)</small>
+
+* fix: require admin for search index sync endpoint (#1180) ([2c03781](https://github.com/cnpm/cnpmcore/commit/2c03781)), closes [#1180](https://github.com/cnpm/cnpmcore/issues/1180)
+
+## <small>4.37.16 (2026-12-26)</small>
+
+* fix: validate webhook endpoints and mask hook secrets (#1179) ([c78f164](https://github.com/cnpm/cnpmcore/commit/c78f164)), closes [#1179](https://github.com/cnpm/cnpmcore/issues/1179)
+
+## <small>4.37.15 (2026-12-26)</small>
+
+* fix: restrict team package listing to members and admins (#1175) ([98e1a78](https://github.com/cnpm/cnpmcore/commit/98e1a78)), closes [#1175](https://github.com/cnpm/cnpmcore/issues/1175)
+
+## <small>4.37.14 (2026-12-26)</small>
+
+* fix: gate private package metadata reads with checkReadAccess (#1172) ([89ae833](https://github.com/cnpm/cnpmcore/commit/89ae833)), closes [#1172](https://github.com/cnpm/cnpmcore/issues/1172)
+
+## <small>4.37.13 (2026-12-26)</small>
+
+* fix: make CacheAdapter lock and unlock atomic (#1239) ([00e0f61](https://github.com/cnpm/cnpmcore/commit/00e0f61)), closes [#1239](https://github.com/cnpm/cnpmcore/issues/1239)
+* chore(deps): update codecov/codecov-action digest to 84b9289 (#1244) ([0cc29b2](https://github.com/cnpm/cnpmcore/commit/0cc29b2)), closes [#1244](https://github.com/cnpm/cnpmcore/issues/1244)
+* chore(deps): update fitzyracing1/workflow-autofix action to v0.3.0 (#1233) ([454f7fc](https://github.com/cnpm/cnpmcore/commit/454f7fc)), closes [#1233](https://github.com/cnpm/cnpmcore/issues/1233)
+* chore(deps): update fitzyracing1/workflow-autofix action to v0.4.0 (#1241) ([76ea819](https://github.com/cnpm/cnpmcore/commit/76ea819)), closes [#1241](https://github.com/cnpm/cnpmcore/issues/1241)
+* chore(deps): update node.js to v26.15.1 (#1237) ([cd9f5f0](https://github.com/cnpm/cnpmcore/commit/cd9f5f0)), closes [#1237](https://github.com/cnpm/cnpmcore/issues/1237)
+* chore(deps): update vite-plus related packages (#1236) ([1a2d577](https://github.com/cnpm/cnpmcore/commit/1a2d577)), closes [#1236](https://github.com/cnpm/cnpmcore/issues/1236)
+* chore(deps): update vite-plus related packages (#1238) ([9e14233](https://github.com/cnpm/cnpmcore/commit/9e14233)), closes [#1238](https://github.com/cnpm/cnpmcore/issues/1238)
+* chore(deps): update vite-plus related packages (#1245) ([c995015](https://github.com/cnpm/cnpmcore/commit/c995015)), closes [#1245](https://github.com/cnpm/cnpmcore/issues/1245)
+* ci: enable workflow-autofix sponsor note (#1231) ([5ff4faa](https://github.com/cnpm/cnpmcore/commit/5ff4faa)), closes [#1231](https://github.com/cnpm/cnpmcore/issues/1231)
+
+## <small>4.37.12 (2026-12-13)</small>
+
+* perf: reuse package manifest buffers for ETags and caching (#1232) ([eeccaf3](https://github.com/cnpm/cnpmcore/commit/eeccaf3)), closes [#1232](https://github.com/cnpm/cnpmcore/issues/1232)
+* chore: replace duplicate agent guidance with automated checks (#1224) ([b1670a1](https://github.com/cnpm/cnpmcore/commit/b1670a1)), closes [#1224](https://github.com/cnpm/cnpmcore/issues/1224)
+* chore(deps): update fitzyracing1/workflow-autofix action to v0.2.1 (#1228) ([7f65c43](https://github.com/cnpm/cnpmcore/commit/7f65c43)), closes [#1228](https://github.com/cnpm/cnpmcore/issues/1228)
+* chore(deps): update node.js to v26.15.0 (#1230) ([c209f99](https://github.com/cnpm/cnpmcore/commit/c209f99)), closes [#1230](https://github.com/cnpm/cnpmcore/issues/1230)
+* chore(deps): update vite-plus related packages (#1209) ([273ad74](https://github.com/cnpm/cnpmcore/commit/273ad74)), closes [#1209](https://github.com/cnpm/cnpmcore/issues/1209)
+* chore(deps): update vite-plus related packages (#1229) ([b3f0625](https://github.com/cnpm/cnpmcore/commit/b3f0625)), closes [#1229](https://github.com/cnpm/cnpmcore/issues/1229)
+* ci: add workflow-autofix check (#1227) ([c0a2818](https://github.com/cnpm/cnpmcore/commit/c0a2818)), closes [#1227](https://github.com/cnpm/cnpmcore/issues/1227)
+
+## <small>4.37.11 (2026-12-04)</small>
+
+* fix: accept tokens containing hyphens in the Authorization header (#1221) ([5268758](https://github.com/cnpm/cnpmcore/commit/5268758)), closes [#1221](https://github.com/cnpm/cnpmcore/issues/1221) [#1144](https://github.com/cnpm/cnpmcore/issues/1144)
+* fix(deps): update dependency tar to v8 [security] (#1223) ([ed8a6db](https://github.com/cnpm/cnpmcore/commit/ed8a6db)), closes [#1223](https://github.com/cnpm/cnpmcore/issues/1223)
+* chore(deps): update actions/setup-node digest to 8fccf15 (#1222) ([b797ea8](https://github.com/cnpm/cnpmcore/commit/b797ea8)), closes [#1222](https://github.com/cnpm/cnpmcore/issues/1222)
+* chore(deps): update node.js to v26.14.0 (#1219) ([e0344ac](https://github.com/cnpm/cnpmcore/commit/e0344ac)), closes [#1219](https://github.com/cnpm/cnpmcore/issues/1219)
+* chore(deps): update zizmorcore/zizmor-action action to v0.9.0 (#1214) ([5ff5651](https://github.com/cnpm/cnpmcore/commit/5ff5651)), closes [#1214](https://github.com/cnpm/cnpmcore/issues/1214)
+* chore(deps): update zizmorcore/zizmor-action action to v0.9.2 (#1216) ([fe3ff7d](https://github.com/cnpm/cnpmcore/commit/fe3ff7d)), closes [#1216](https://github.com/cnpm/cnpmcore/issues/1216)
+
+## <small>4.37.10 (2026-11-20)</small>
+
+* chore(deps): update docker/login-action action to v4.8.0 (#1198) ([d92f777](https://github.com/cnpm/cnpmcore/commit/d92f777)), closes [#1198](https://github.com/cnpm/cnpmcore/issues/1198)
+* chore(deps): update node.js to v26.13.1 (#1207) ([02ed08a](https://github.com/cnpm/cnpmcore/commit/02ed08a)), closes [#1207](https://github.com/cnpm/cnpmcore/issues/1207)
+* chore(deps): update npm to v12.2.3 (#1211) ([050e0ea](https://github.com/cnpm/cnpmcore/commit/050e0ea)), closes [#1211](https://github.com/cnpm/cnpmcore/issues/1211)
+* chore(deps): update postgres docker tag to v19 (#1213) ([be8f2a3](https://github.com/cnpm/cnpmcore/commit/be8f2a3)), closes [#1213](https://github.com/cnpm/cnpmcore/issues/1213)
+* chore(deps): update vite-plus related packages to v1.6.0 (#1202) ([cb0a9e9](https://github.com/cnpm/cnpmcore/commit/cb0a9e9)), closes [#1202](https://github.com/cnpm/cnpmcore/issues/1202)
+* fix(deps): update dependency type-fest to v6 (#1208) ([26b7de2](https://github.com/cnpm/cnpmcore/commit/26b7de2)), closes [#1208](https://github.com/cnpm/cnpmcore/issues/1208)
+
+## <small>4.37.9 (2026-11-09)</small>
+
+* fix: contain upstream package extraction ([4ba73c2](https://github.com/cnpm/cnpmcore/commit/4ba73c2))
+* Merge commit from fork ([ea8bc2e](https://github.com/cnpm/cnpmcore/commit/ea8bc2e))
+
+## <small>4.37.8 (2026-11-07)</small>
+
+* fix: enforce team authorization for equivalent package scopes ([66336df](https://github.com/cnpm/cnpmcore/commit/66336df))
+* Merge commit from fork ([a9a38af](https://github.com/cnpm/cnpmcore/commit/a9a38af))
+
+## <small>4.37.7 (2026-11-06)</small>
+
+* fix: prevent publication aliases from granting ownership ([be91eca](https://github.com/cnpm/cnpmcore/commit/be91eca))
+* Merge commit from fork ([bb8a38f](https://github.com/cnpm/cnpmcore/commit/bb8a38f))
+
+## <small>4.37.6 (2026-11-05)</small>
+
+* fix: reject inherited administrator names ([55c5e79](https://github.com/cnpm/cnpmcore/commit/55c5e79))
+* Merge commit from fork ([a91b67d](https://github.com/cnpm/cnpmcore/commit/a91b67d))
+* chore(deps): update docker/login-action action to v4.7.0 (#1192) ([3fa9d53](https://github.com/cnpm/cnpmcore/commit/3fa9d53)), closes [#1192](https://github.com/cnpm/cnpmcore/issues/1192)
+* chore(deps): update node.js to v26 (#1193) ([0814fea](https://github.com/cnpm/cnpmcore/commit/0814fea)), closes [#1193](https://github.com/cnpm/cnpmcore/issues/1193)
+* chore(deps): update npm to v12.2.2 (#1197) ([73f4bf0](https://github.com/cnpm/cnpmcore/commit/73f4bf0)), closes [#1197](https://github.com/cnpm/cnpmcore/issues/1197)
+* chore(deps): update vite-plus related packages (#1195) ([31f9ee4](https://github.com/cnpm/cnpmcore/commit/31f9ee4)), closes [#1195](https://github.com/cnpm/cnpmcore/issues/1195)
+* chore(deps): update zizmorcore/zizmor-action action to v0.8.1 (#1196) ([79a2987](https://github.com/cnpm/cnpmcore/commit/79a2987)), closes [#1196](https://github.com/cnpm/cnpmcore/issues/1196)
+
+## <small>4.37.5 (2026-10-27)</small>
+
+* fix: restore dist-tags queries for files (#1191) ([3dcf17d](https://github.com/cnpm/cnpmcore/commit/3dcf17d)), closes [#1191](https://github.com/cnpm/cnpmcore/issues/1191)
+* chore: refresh Node.js runtimes in CI and container builds (#1187) ([676170a](https://github.com/cnpm/cnpmcore/commit/676170a)), closes [#1187](https://github.com/cnpm/cnpmcore/issues/1187)
+* chore(deps): update node.js to v24.22.1 (#1185) ([1653c74](https://github.com/cnpm/cnpmcore/commit/1653c74)), closes [#1185](https://github.com/cnpm/cnpmcore/issues/1185)
+* chore(deps): update npm to v12.2.1 (#1186) ([f631374](https://github.com/cnpm/cnpmcore/commit/f631374)), closes [#1186](https://github.com/cnpm/cnpmcore/issues/1186)
+* chore(deps): update vite-plus related packages to v1.4.0 (#1188) ([3d64d64](https://github.com/cnpm/cnpmcore/commit/3d64d64)), closes [#1188](https://github.com/cnpm/cnpmcore/issues/1188)
+* chore(deps): update zizmorcore/zizmor-action action to v0.8.0 (#1189) ([773d04d](https://github.com/cnpm/cnpmcore/commit/773d04d)), closes [#1189](https://github.com/cnpm/cnpmcore/issues/1189)
+* docs: add npmmirror CDN cache clearing guide (#1181) ([4977fc7](https://github.com/cnpm/cnpmcore/commit/4977fc7)), closes [#1181](https://github.com/cnpm/cnpmcore/issues/1181)
+
+## <small>4.37.4 (2026-10-18)</small>
+
+* fix: require package maintainer for team package grant/revoke ([dc3a5f6](https://github.com/cnpm/cnpmcore/commit/dc3a5f6))
+* Merge commit from fork ([bf6f4e7](https://github.com/cnpm/cnpmcore/commit/bf6f4e7))
+* chore(deps): update vite-plus related packages (#1166) ([0c5fc4c](https://github.com/cnpm/cnpmcore/commit/0c5fc4c)), closes [#1166](https://github.com/cnpm/cnpmcore/issues/1166)
+* chore(lint): enable e18e rules (#1168) ([abfffe6](https://github.com/cnpm/cnpmcore/commit/abfffe6)), closes [#1168](https://github.com/cnpm/cnpmcore/issues/1168)
+* ci: enable zizmor security checks (#1167) ([ae0998f](https://github.com/cnpm/cnpmcore/commit/ae0998f)), closes [#1167](https://github.com/cnpm/cnpmcore/issues/1167)
+
 ## <small>4.37.3 (2026-10-15)</small>
 
 * fix: omit registry credentials from API responses ([3959274](https://github.com/cnpm/cnpmcore/commit/3959274))

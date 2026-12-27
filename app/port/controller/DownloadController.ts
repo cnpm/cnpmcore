@@ -1,13 +1,16 @@
-import { HTTPController, HTTPMethod, HTTPMethodEnum, HTTPParam, Inject } from 'egg';
-import { UnprocessableEntityError } from 'egg/errors';
+import { Context, HTTPContext, HTTPController, HTTPMethod, HTTPMethodEnum, HTTPParam, Inject } from 'egg';
+import { NotFoundError, UnprocessableEntityError } from 'egg/errors';
 
+import { PRIVATE_CACHE_CONTROL } from '../../common/constants.ts';
 import dayjs from '../../common/dayjs.ts';
-import { FULLNAME_REG_STRING } from '../../common/PackageUtil.ts';
+import { FULLNAME_REG_STRING, getScopeAndName } from '../../common/PackageUtil.ts';
 import type { PackageVersionDownload } from '../../repository/model/PackageVersionDownload.ts';
 import type { PackageVersionDownloadRepository } from '../../repository/PackageVersionDownloadRepository.ts';
 import { AbstractController } from './AbstractController.ts';
 
 const DATE_FORMAT = 'YYYY-MM-DD';
+const SINGLE_DATE_RE = /^(\d{4}-\d{2}-\d{2})$/;
+const DATE_RANGE_RE = /^(\d{4}-\d{2}-\d{2}):(\d{4}-\d{2}-\d{2})$/;
 
 @HTTPController()
 export class DownloadController extends AbstractController {
@@ -20,7 +23,15 @@ export class DownloadController extends AbstractController {
     path: `/downloads/point/:range/:fullname(${FULLNAME_REG_STRING})`,
     method: HTTPMethodEnum.GET,
   })
-  async showPackageDownloadPoint(@HTTPParam() fullname: string, @HTTPParam() range: string) {
+  async showPackageDownloadPoint(
+    @HTTPContext() ctx: Context,
+    @HTTPParam() fullname: string,
+    @HTTPParam() range: string,
+  ) {
+    const [scope, name] = getScopeAndName(fullname);
+    if (await this.userRoleManager.checkReadAccess(ctx, scope, name)) {
+      ctx.set('cache-control', PRIVATE_CACHE_CONTROL);
+    }
     const [startDate, endDate] = this.checkAndGetRange(range);
     const pkg = await this.getPackageEntityByFullname(fullname);
     const entities = await this.packageVersionDownloadRepository.query(
@@ -57,7 +68,11 @@ export class DownloadController extends AbstractController {
     path: `/downloads/range/:range/:fullname(${FULLNAME_REG_STRING})`,
     method: HTTPMethodEnum.GET,
   })
-  async showPackageDownloads(@HTTPParam() fullname: string, @HTTPParam() range: string) {
+  async showPackageDownloads(@HTTPContext() ctx: Context, @HTTPParam() fullname: string, @HTTPParam() range: string) {
+    const [scope, name] = getScopeAndName(fullname);
+    if (await this.userRoleManager.checkReadAccess(ctx, scope, name)) {
+      ctx.set('cache-control', PRIVATE_CACHE_CONTROL);
+    }
     const [startDate, endDate] = this.checkAndGetRange(range);
     const pkg = await this.getPackageEntityByFullname(fullname);
     const entities = await this.packageVersionDownloadRepository.query(
@@ -107,6 +122,10 @@ export class DownloadController extends AbstractController {
     method: HTTPMethodEnum.GET,
   })
   async showTotalDownloads(@HTTPParam() scope: string, @HTTPParam() range: string) {
+    // Only the public aggregates are served here; per-package counts go through checkReadAccess above.
+    if (scope !== 'total' && !scope.startsWith('@')) {
+      throw new NotFoundError(`scope "${scope}" not found`);
+    }
     const [startDate, endDate] = this.checkAndGetRange(range);
     const entities = await this.packageVersionDownloadRepository.query(scope, startDate.toDate(), endDate.toDate());
     const days: Record<string, number> = {};
@@ -193,7 +212,7 @@ export class DownloadController extends AbstractController {
     }
 
     // Support single date: YYYY-MM-DD
-    const singleDateMatch = /^(\d{4}-\d{2}-\d{2})$/.exec(range);
+    const singleDateMatch = SINGLE_DATE_RE.exec(range);
     if (singleDateMatch) {
       const date = dayjs(singleDateMatch[1], DATE_FORMAT, true);
       if (!date.isValid()) {
@@ -205,7 +224,7 @@ export class DownloadController extends AbstractController {
     }
 
     // Support date range: YYYY-MM-DD:YYYY-MM-DD
-    const matchs = /^(\d{4}-\d{2}-\d{2}):(\d{4}-\d{2}-\d{2})$/.exec(range);
+    const matchs = DATE_RANGE_RE.exec(range);
     if (!matchs) {
       throw new UnprocessableEntityError(
         `range(${range}) format invalid, must be "last-day", "last-week", "last-month", "last-year", "${DATE_FORMAT}" or "${DATE_FORMAT}:${DATE_FORMAT}" style`,

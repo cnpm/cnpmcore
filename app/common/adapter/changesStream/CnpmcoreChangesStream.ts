@@ -37,14 +37,17 @@ export class CnpmcoreChangesStream extends AbstractChangeStream {
       timeout: 30_000,
       dataType: 'json',
       gzip: true,
+      headers: this.genAuthorizationHeaders(registry),
     });
 
+    let lastSeq = Number(since);
     if (data.results?.length > 0) {
       for (const change of data.results) {
         const seq = String(change.seq);
         const fullname = change.id;
         // cnpmcore 默认返回 >= 需要做特殊判断
         if (seq && fullname && seq !== since) {
+          lastSeq = Number(seq);
           const change = {
             fullname,
             seq,
@@ -53,5 +56,18 @@ export class CnpmcoreChangesStream extends AbstractChangeStream {
         }
       }
     }
+    // cnpmcore can omit changes of private packages and reports the last scanned seq,
+    // advance past them so the next request does not rescan the same range
+    if (data.last_seq && Number(data.last_seq) > lastSeq) {
+      yield { fullname: '', seq: String(data.last_seq) };
+    }
+  }
+
+  // The upstream only shows changes of private packages to a token that can read them. The token belongs to
+  // registry.host, don't send it when the changes come from another origin.
+  private genAuthorizationHeaders(registry: Registry): Record<string, string> {
+    const { authToken, changeStream, host } = registry;
+    if (!authToken || !URL.canParse(host) || new URL(changeStream).origin !== new URL(host).origin) return {};
+    return { authorization: `Bearer ${authToken}` };
   }
 }

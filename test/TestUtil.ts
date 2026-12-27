@@ -1,5 +1,5 @@
 import crypto from 'node:crypto';
-import { mkdtempSync, readFileSync } from 'node:fs';
+import { readFileSync } from 'node:fs';
 // oxlint-disable typescript-eslint/no-explicit-any
 import fs from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -10,6 +10,7 @@ import { fileURLToPath } from 'node:url';
 import { app as globalApp } from '@eggjs/mock/bootstrap';
 // 统一通过 coffee 执行 child_process，获取运行时的一些环境信息
 import coffee from 'coffee';
+import { BackgroundTaskHelper } from 'egg';
 import mysql from 'mysql2/promise';
 import { Client } from 'pg';
 import semver from 'semver';
@@ -65,9 +66,9 @@ export interface TestUser {
 
 export class TestUtil {
   private static connection: any;
-  private static tables: any;
   private static truncateSql: string;
   private static _app: any;
+  private static workerReady = false;
   private static tmpDirs: string[] = [];
   private static ua = 'npm/7.0.0 cnpmcore-unittest/1.0.0';
 
@@ -127,50 +128,61 @@ export class TestUtil {
     }
   }
 
-  static async getTableNames() {
-    if (!this.tables) {
-      const config = this.getDatabaseConfig();
-      if (config.type === DATABASE_TYPE.MySQL) {
-        const sql = `
-          SELECT TABLE_NAME FROM INFORMATION_SCHEMA.TABLES WHERE TABLE_SCHEMA = '${config.database}';`;
-        // [
-        //     { TABLE_NAME: 'binaries' },
-        //     { TABLE_NAME: 'changes' },
-        //     { TABLE_NAME: 'dists' },
-        //     { TABLE_NAME: 'history_tasks' },
-        //     { TABLE_NAME: 'hooks' },
-        // ...
-        //     { TABLE_NAME: 'token_packages' },
-        //     { TABLE_NAME: 'tokens' },
-        //     { TABLE_NAME: 'total' },
-        //     { TABLE_NAME: 'users' },
-        //     { TABLE_NAME: 'webauthn_credentials' }
-        // ]
-        const rows: { TABLE_NAME: string }[] = await this.query(sql);
-        this.tables = rows.map((row) => row.TABLE_NAME);
-      } else if (config.type === DATABASE_TYPE.PostgreSQL) {
-        const sql = "SELECT * FROM pg_catalog.pg_tables where schemaname = 'public';";
-        const rows: { tablename: string }[] = await this.query(sql);
-        this.tables = rows.map((row) => row.tablename);
-      }
+  /** Prepare the app of this Vitest worker. Only the first call does something. */
+  static async setupWorker() {
+    if (this.workerReady) return;
+    const { app } = this;
+    const eventBus = await app.getEventbus();
+    this.workerReady = true;
+
+    // Workers publish the same packages at the same time, so each one needs its own bucket.
+    if (process.env.CNPMCORE_NFS_TYPE === 's3') {
+      app.config.nfs.client.config.bucket += `-${process.env.VITEST_POOL_ID}`;
     }
-    return this.tables;
+
+    // Event handlers and background tasks can outlive the request that started them. Let the
+    // `app.backgroundTasksFinished()` that runs after each test wait for them too, or they may
+    // write to the database after it was emptied for the next test.
+    const track = <T>(work: Promise<T>) => {
+      app._backgroundTasks.push(work.catch(() => {}));
+      return work;
+    };
+
+    const doEmit = eventBus.doEmit.bind(eventBus);
+    eventBus.doEmit = (...args: unknown[]) => track(doEmit(...args));
+
+    // oxlint-disable-next-line typescript-eslint/unbound-method
+    const { run } = BackgroundTaskHelper.prototype;
+    BackgroundTaskHelper.prototype.run = function (fn) {
+      run.call(this, () => track(fn()));
+    };
   }
 
   static async truncateDatabase() {
-    const tables = await this.getTableNames();
     if (database.type === DATABASE_TYPE.PostgreSQL) {
-      // PostgreSQL: must execute per-table TRUNCATE as separate queries so each gets
-      // its own implicit transaction. Batching into a single query() call causes all
-      // ACCESS EXCLUSIVE locks to be held simultaneously, deadlocking with ORM connections.
-      for (const table of tables) {
-        await this.query(`TRUNCATE TABLE ${table} CASCADE;`);
+      // Only truncate the tables that were written to since the last time: the others have no data pages.
+      // Do not use DELETE here. New rows would reuse the space of deleted ones, and queries without
+      // ORDER BY would no longer return rows in the order they were inserted.
+      const tables: { relname: string }[] = await this.query(
+        `SELECT relname FROM pg_class
+          WHERE relnamespace = 'public'::regnamespace AND relkind = 'r' AND pg_relation_size(oid) > 0;`,
+      );
+      // Execute per-table TRUNCATE as separate queries so each gets its own implicit transaction.
+      // Batching into a single query() call causes all ACCESS EXCLUSIVE locks to be held simultaneously,
+      // deadlocking with ORM connections.
+      for (const { relname } of tables) {
+        await this.query(`TRUNCATE TABLE ${relname} CASCADE;`);
       }
     } else if (database.type === DATABASE_TYPE.MySQL) {
-      // MySQL: batch all TRUNCATE statements into a single query to avoid per-table round-trip overhead
+      // Use DELETE, not TRUNCATE. DELETE takes about 1ms for all of these small tables, while TRUNCATE
+      // recreates every table file under a server-wide lock: 100ms for one worker, over 300ms with four.
       if (!this.truncateSql) {
-        const statements = tables.map((table: string) => `TRUNCATE TABLE ${table}`).join('; ');
-        this.truncateSql = `SET FOREIGN_KEY_CHECKS=0; ${statements}; SET FOREIGN_KEY_CHECKS=1;`;
+        const { database: name } = this.getDatabaseConfig();
+        const tables: { TABLE_NAME: string }[] = await this.query(
+          `SELECT TABLE_NAME FROM INFORMATION_SCHEMA.TABLES WHERE TABLE_SCHEMA = '${name}';`,
+        );
+        const statements = tables.map((table) => `DELETE FROM ${table.TABLE_NAME};`).join(' ');
+        this.truncateSql = `SET FOREIGN_KEY_CHECKS=0; ${statements} SET FOREIGN_KEY_CHECKS=1;`;
       }
       await this.query(this.truncateSql);
     }
@@ -187,24 +199,12 @@ export class TestUtil {
     this.app.config.cnpmcore.allowPublicRegistration = true;
   }
 
-  static async rm(filepath: string) {
-    try {
-      await fs.unlink(filepath);
-    } catch {
-      // ignore
-    }
-  }
-
-  static mkdtemp() {
-    return mkdtempSync(path.join(tmpdir(), 'cnpmcore-unittest-'));
-  }
-
   static getFixtures(name?: string): string {
     return path.join(__dirname, 'fixtures', name ?? '');
   }
 
   static async copyFixtures(name: string): Promise<string> {
-    const tmpDir = this.mkdtemp();
+    const tmpDir = await fs.mkdtemp(path.join(tmpdir(), 'cnpmcore-unittest-'));
     this.tmpDirs.push(tmpDir);
     const dest = path.join(tmpDir, name);
     await fs.cp(this.getFixtures(name), dest, {

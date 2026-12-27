@@ -2,6 +2,8 @@ import { Context, HTTPBody, HTTPContext, HTTPController, HTTPMethod, HTTPMethodE
 import { ForbiddenError, NotFoundError, UnprocessableEntityError } from 'egg/errors';
 
 import { getScopeAndName } from '../../common/PackageUtil.ts';
+import type { Package as PackageEntity } from '../../core/entity/Package.ts';
+import type { User as UserEntity } from '../../core/entity/User.ts';
 import type { OrgService } from '../../core/service/OrgService.ts';
 import type { TeamService } from '../../core/service/TeamService.ts';
 import type { OrgRepository } from '../../repository/OrgRepository.ts';
@@ -299,7 +301,7 @@ export class TeamController extends AbstractController {
     method: HTTPMethodEnum.GET,
   })
   async listTeamPackages(@HTTPContext() ctx: Context, @HTTPParam() orgName: string, @HTTPParam() teamName: string) {
-    await this.userRoleManager.requiredAuthorizedUser(ctx, 'read');
+    const authorizedUser = await this.userRoleManager.requiredAuthorizedUser(ctx, 'read');
     const org = await this.findOrg(orgName);
     if (!org) {
       throw new NotFoundError(`Org "${orgName}" not found`);
@@ -308,6 +310,14 @@ export class TeamController extends AbstractController {
     if (!team) {
       throw new NotFoundError(`Team "${teamName}" not found`);
     }
+    // Listing reveals private package names; restrict to team members, org owners and admins.
+    if (!(await this.userRoleManager.isAdmin(ctx))) {
+      const teamMember = await this.teamRepository.findMember(team.teamId, authorizedUser.userId);
+      const orgMember = teamMember ? null : await this.orgRepository.findMember(org.orgId, authorizedUser.userId);
+      if (!teamMember && orgMember?.role !== 'owner') {
+        throw new ForbiddenError('Only team members, org owners or admin can list team packages');
+      }
+    }
     const teamPackages = await this.teamService.listPackages(team.teamId);
     const pkgs = await this.packageRepository.findPackagesByPackageIds(teamPackages.map((tp) => tp.packageId));
     const result: Record<string, string> = {};
@@ -315,6 +325,29 @@ export class TeamController extends AbstractController {
       result[pkg.fullname] = 'read';
     }
     return result;
+  }
+
+  // Ensure caller may change team↔package bindings for this package.
+  // Team write access alone is not enough: without a package-maintainer (or admin)
+  // check, any team owner in an allowScopes org can bind someone else's private
+  // package to their own team and read it (GHSA-95hv-57mq-2964).
+  //
+  // Scope matching is enforced on grant only. Revoke skips it so admins/maintainers
+  // can clean up legacy cross-scope bindings that predate the grant restriction.
+  private async requirePackageAccessControl(
+    ctx: Context,
+    orgName: string,
+    authorizedUser: UserEntity,
+    pkg: PackageEntity,
+    options: { requireMatchingScope: boolean },
+  ) {
+    if (options.requireMatchingScope && pkg.scope !== `@${orgName}`) {
+      throw new ForbiddenError(`Package "${pkg.fullname}" scope does not match team org "${orgName}"`);
+    }
+    if (await this.userRoleManager.isAdmin(ctx)) {
+      return;
+    }
+    await this.userRoleManager.requiredPackageMaintainer(pkg, authorizedUser);
   }
 
   // npm access grant read-only @scope:team <pkg> → PUT /-/team/:orgName/:teamName/package
@@ -328,7 +361,7 @@ export class TeamController extends AbstractController {
     @HTTPParam() teamName: string,
     @HTTPBody() body: { package: string },
   ) {
-    const { team } = await this.requireTeamWriteAccess(ctx, orgName, teamName);
+    const { team, authorizedUser } = await this.requireTeamWriteAccess(ctx, orgName, teamName);
     if (!body.package) {
       throw new UnprocessableEntityError('package is required');
     }
@@ -337,6 +370,7 @@ export class TeamController extends AbstractController {
     if (!pkg) {
       throw new NotFoundError(`Package "${body.package}" not found`);
     }
+    await this.requirePackageAccessControl(ctx, orgName, authorizedUser, pkg, { requireMatchingScope: true });
     await this.teamService.grantPackageAccess(team.teamId, pkg.packageId);
     return { ok: true };
   }
@@ -352,7 +386,7 @@ export class TeamController extends AbstractController {
     @HTTPParam() teamName: string,
     @HTTPBody() body: { package: string },
   ) {
-    const { team } = await this.requireTeamWriteAccess(ctx, orgName, teamName);
+    const { team, authorizedUser } = await this.requireTeamWriteAccess(ctx, orgName, teamName);
     if (!body.package) {
       throw new UnprocessableEntityError('package is required');
     }
@@ -361,6 +395,7 @@ export class TeamController extends AbstractController {
     if (!pkg) {
       throw new NotFoundError(`Package "${body.package}" not found`);
     }
+    await this.requirePackageAccessControl(ctx, orgName, authorizedUser, pkg, { requireMatchingScope: false });
     await this.teamService.revokePackageAccess(team.teamId, pkg.packageId);
     return { ok: true };
   }

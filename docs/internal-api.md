@@ -308,7 +308,26 @@ Required. Must provide current password.
 | `password`       | string  | Yes      | Current user password (8-100 chars) |
 | `readonly`       | boolean | No       | Create read-only token              |
 | `automation`     | boolean | No       | Mark token for automation use       |
-| `cidr_whitelist` | array   | No       | IP address restrictions (max 10)    |
+| `cidr_whitelist` | array   | No       | IPs or CIDR ranges allowed to use the token (max 10) |
+
+By default the registry only stores `cidr_whitelist`. Set `CNPMCORE_CONFIG_ENABLE_TOKEN_CIDR_WHITELIST=true` to check it
+on every request that uses the token and answer `403` for other addresses. This applies to existing tokens too.
+
+When the check is on:
+
+- IPv4 entries only match IPv4 clients, and IPv6 entries only match IPv6 clients.
+- An entry that is not a valid IP or CIDR range never matches, and a new token with such an entry is rejected with `422`.
+  This includes IPv4-mapped IPv6 entries such as `::ffff:10.0.0.1`: write IPv4 addresses in the plain notation.
+
+Behind a reverse proxy, do this before you turn the check on:
+
+- Set `CNPMCORE_EGG_PROXY=true`. Otherwise the registry only sees the address of the proxy, and a `cidr_whitelist` that
+  contains this address lets everyone in.
+- Set `CNPMCORE_EGG_MAX_IPS_COUNT` to the number of trusted proxies. Without it a client can forge its address, so the
+  registry answers `403` to every token that has a `cidr_whitelist`.
+- Every proxy must append the address it received the request from to `X-Forwarded-For`. Only the outermost proxy may
+  replace the header with that address instead.
+- Only let these proxies connect to the registry. A client that reaches it directly can set the header to any value.
 
 #### Example Request
 
@@ -622,6 +641,33 @@ curl -X POST \
 Manage webhooks that trigger on package events (publish, install, etc.).
 
 **Base Path**: All hook endpoints use the base path `/-/npm`
+
+Hooks are disabled unless `config.cnpmcore.hookEnable` is `true`.
+
+#### Endpoint rules
+
+- `endpoint` must be an `http:` or `https:` URL.
+- By default, endpoints on private or internal networks are rejected with `403`. This covers loopback, private, link-local and other special-use IP addresses, `localhost`, `*.local`, `*.internal` and cloud metadata hostnames. Create and update only check the hostname and literal IP addresses. A hostname that resolves to a private address is accepted there, and its deliveries fail.
+- Redirect responses are not followed and count as failed deliveries.
+- While the network checks apply, webhooks are delivered over a direct connection, and an outbound proxy set through `config.httpclient` is not used. If hooks must go through a proxy, set `hookAllowPrivateNetwork` or list the hosts in `hookAllowedHosts`, and block internal addresses at the proxy.
+- `secret` is never returned by the API. Responses contain `********` instead. Sending `********` back on update keeps the stored secret; on create it is rejected with `422`.
+
+Intranet deployments can relax the network rules in their own config file:
+
+| Option                    | Default | Description                                                                                                                                                         |
+| ------------------------- | ------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `hookAllowPrivateNetwork` | `false` | Allow any private/internal endpoint. Only enable this when every user who can create hooks is trusted.                                                              |
+| `hookAllowedHosts`        | `[]`    | Hostnames that skip the private network checks. `ci.corp.example.com` matches only that host; `.corp.example.com` or `*.corp.example.com` matches its subdomains. |
+| `hookAllowedCIDRs`        | `[]`    | Private IP ranges that endpoints may target, e.g. `['10.10.0.0/16']`. Applies to literal IP endpoints and to addresses resolved at delivery time. Blocked hostnames such as `ci.internal` also need `hookAllowedHosts`. A malformed entry stops a standalone deployment from starting; when another app loads the cnpmcore modules, it makes hook requests and deliveries fail instead. |
+
+```ts
+// config/config.prod.ts, merged into the defaults of config/config.default.ts
+config.cnpmcore = {
+  hookEnable: true,
+  hookAllowedHosts: ['ci.corp.example.com'],
+  hookAllowedCIDRs: ['10.10.0.0/16'],
+};
+```
 
 ### Create Hook
 

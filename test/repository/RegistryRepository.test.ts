@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 
 import { app } from '@eggjs/mock/bootstrap';
 
-import type { RegistryType } from '../../app/common/enum/Registry.ts';
+import { RegistryType } from '../../app/common/enum/Registry.ts';
 import { Registry } from '../../app/core/entity/Registry.ts';
 import { RegistryRepository } from '../../app/repository/RegistryRepository.ts';
 
@@ -12,30 +12,32 @@ describe('test/repository/RegistryRepository.test.ts', () => {
 
   beforeEach(async () => {
     registryRepository = await app.getEggObject(RegistryRepository);
-    registryModel = (await registryRepository.saveRegistry(
+    const saved = await registryRepository.saveRegistry(
       Registry.create({
         name: 'cnpmcore',
         userPrefix: 'cnpm:',
         changeStream: 'https://r.npmjs.com/_changes',
         host: 'https://registry.npmjs.org',
-        type: 'cnpmcore' as RegistryType,
+        type: RegistryType.Cnpmcore,
         authToken: '',
       }),
-    )) as Registry;
+    );
+    assert.ok(saved);
+    registryModel = saved;
   });
 
   describe('RegistryRepository', () => {
     it('create work', async () => {
-      const newRegistry = (await registryRepository.saveRegistry(
+      const newRegistry = await registryRepository.saveRegistry(
         Registry.create({
           name: 'npm',
           userPrefix: 'npm:',
           changeStream: 'https://ra.npmjs.com/_changes',
           host: 'https://registry.npmjs.org',
-          type: 'cnpmcore' as RegistryType,
+          type: RegistryType.Cnpmcore,
           authToken: '',
         }),
-      )) as Registry;
+      );
       assert.ok(newRegistry);
       assert.ok(newRegistry.type === 'cnpmcore');
     });

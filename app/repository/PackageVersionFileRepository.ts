@@ -1,4 +1,5 @@
 import { AccessLevel, Inject, SingletonProto } from 'egg';
+import { chunk } from 'lodash-es';
 
 import { Dist as DistEntity } from '../core/entity/Dist.ts';
 import { PackageVersionFile as PackageVersionFileEntity } from '../core/entity/PackageVersionFile.ts';
@@ -6,6 +7,8 @@ import { AbstractRepository } from './AbstractRepository.ts';
 import type { Dist as DistModel } from './model/Dist.ts';
 import type { PackageVersionFile as PackageVersionFileModel } from './model/PackageVersionFile.ts';
 import { ModelConvertor } from './util/ModelConvertor.ts';
+
+const FILE_BATCH_SIZE = 500;
 
 @SingletonProto({
   accessLevel: AccessLevel.PUBLIC,
@@ -80,5 +83,27 @@ export class PackageVersionFileRepository extends AbstractRepository {
   async hasPackageVersionFiles(packageVersionId: string) {
     const model = await this.PackageVersionFile.findOne({ packageVersionId });
     return !!model;
+  }
+
+  async listPackageVersionFileDistIds(packageVersionId: string) {
+    const files = await this.PackageVersionFile.find({ packageVersionId }).select('distId');
+    return files.map((file) => file.distId);
+  }
+
+  async *listFileDists(distIds: string[]) {
+    for (const batch of chunk(distIds, FILE_BATCH_SIZE)) {
+      const models = await this.Dist.find({ distId: batch });
+      yield models.map((model) => ModelConvertor.convertModelToEntity(model, DistEntity));
+    }
+  }
+
+  async removePackageVersionFiles(packageVersionId: string, distIds: string[]) {
+    if (distIds.length === 0) return;
+    await this.PackageVersionFile.transaction(async ({ connection }) => {
+      for (const batch of chunk(distIds, FILE_BATCH_SIZE)) {
+        await this.PackageVersionFile.remove({ packageVersionId, distId: batch }, true, { connection });
+        await this.Dist.remove({ distId: batch }, true, { connection });
+      }
+    });
   }
 }

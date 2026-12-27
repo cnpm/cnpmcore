@@ -13,7 +13,7 @@ import { PackageVersionFileService } from '../../../app/core/service/PackageVers
 import { PackageRepository } from '../../../app/repository/PackageRepository.ts';
 import { TestUtil } from '../../../test/TestUtil.ts';
 
-function createTarball(entries: Array<{ path: string; content: string }>) {
+function createTarball(entries: Array<{ path: string; content: string; type?: 'File' | 'NextFileHasLongPath' }>) {
   const blocks: Buffer[] = [];
   for (const entry of entries) {
     const content = Buffer.from(entry.content);
@@ -23,7 +23,7 @@ function createTarball(entries: Array<{ path: string; content: string }>) {
       mode: 0o644,
       size: content.length,
       mtime: new Date(0),
-      type: 'File',
+      type: entry.type ?? 'File',
     });
     header.encode(headerBlock);
     assert.equal(header.needPax, false);
@@ -61,7 +61,18 @@ describe('test/core/service/PackageVersionFileService.test.ts', () => {
           path: `package/README.md/${traversal}`,
           content: 'attacker-controlled archive content',
         },
+        {
+          path: '././@LongLink',
+          type: 'NextFileHasLongPath',
+          content: `package/${'a'.repeat(120)}\0\nx\0`,
+        },
+        {
+          path: 'package/ignored',
+          content: 'invalid long-path entry',
+        },
       ]);
+      // tar v8 reads the GNU long-path body up to the first NUL and applies it
+      // to the next entry: the file after it is extracted at the long path.
       const distIntegrity = await calculateIntegrity(tarball);
       const pkg = await TestUtil.getFullPackage({
         name: 'path-traversal-package',
@@ -94,7 +105,7 @@ describe('test/core/service/PackageVersionFileService.test.ts', () => {
       const files = await service.syncPackageVersionFiles(packageVersion);
       assert.deepEqual(
         files.map((file) => file.path),
-        ['/package.json'],
+        [`/${'a'.repeat(120)}`, '/package.json'],
       );
 
       await service.syncPackageReadme(packageEntity, packageVersion);

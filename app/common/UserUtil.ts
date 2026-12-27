@@ -1,4 +1,4 @@
-import crypto from 'node:crypto';
+import { hash, randomBytes } from 'node:crypto';
 import { crc32 } from 'node:zlib';
 
 import base from 'base-x';
@@ -10,7 +10,7 @@ const base62 = base('0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVW
 const crc32Buffer = Buffer.alloc(4);
 
 export function randomToken(prefix: string): string {
-  const bytes = crypto.randomBytes(24);
+  const bytes = randomBytes(24);
   const crc = crc32(bytes);
   crc32Buffer.writeUInt32BE(crc);
   return `${prefix}_${base62.encode(bytes)}_${base62.encode(crc32Buffer)}`;
@@ -25,7 +25,7 @@ export function checkIntegrity(plain: string, expectedIntegrity: string): boolea
 }
 
 export function sha512(plain: string): string {
-  return crypto.createHash('sha512').update(plain).digest('hex');
+  return hash('sha512', plain);
 }
 
 export function getUAInfo(userAgent?: string) {

@@ -1,11 +1,12 @@
+import { hash } from 'node:crypto';
 import { createReadStream } from 'node:fs';
-import { Readable } from 'node:stream';
-import { pipeline } from 'node:stream/promises';
 
 import { fromData, fromStream, type HashLike } from 'ssri';
 import * as tar from 'tar';
 
 import type { AuthorType, PackageJSONType } from '../repository/PackageRepository.ts';
+
+const USER_PREFIX_RE = /^.*:/;
 
 // /@cnpm%2ffoo
 // /@cnpm%2Ffoo
@@ -13,7 +14,8 @@ import type { AuthorType, PackageJSONType } from '../repository/PackageRepositor
 // /foo
 // name max length is 214 chars
 // https://www.npmjs.com/package/path-to-regexp#custom-matching-parameters
-export const FULLNAME_REG_STRING = '@[^/]{1,220}/[^/]{1,220}|@[^%]+%2[fF][^/]{1,220}|[^@/]{1,220}';
+// Reserve the standalone "-" segment for registry API routes.
+export const FULLNAME_REG_STRING = '@[^/]{1,220}/[^/]{1,220}|@[^%]+%2[fF][^/]{1,220}|[^@/]{2,220}|[^@/-]';
 
 export function getScopeAndName(fullname: string): string[] {
   if (fullname.startsWith('@')) {
@@ -27,7 +29,7 @@ export function getFullname(scope: string, name: string): string {
 }
 
 export function cleanUserPrefix(username: string): string {
-  return username.replace(/^.*:/, '');
+  return username.replace(USER_PREFIX_RE, '');
 }
 
 export function getPrefixedName(prefix: string, username: string): string {
@@ -37,6 +39,10 @@ export function getPrefixedName(prefix: string, username: string): string {
 export interface Integrity {
   integrity: string;
   shasum: string;
+}
+
+export function calculateShasum(bytes: Uint8Array): string {
+  return hash('sha1', bytes);
 }
 
 export async function calculateIntegrity(contentOrFile: Uint8Array | string): Promise<Integrity> {
@@ -73,39 +79,14 @@ export function detectInstallScript(manifest: { scripts?: Record<string, string>
 
 /** 判断一个版本压缩包中是否包含 npm-shrinkwrap.json */
 export async function hasShrinkWrapInTgz(contentOrFile: Uint8Array | string): Promise<boolean> {
-  let readable: Readable;
-  if (typeof contentOrFile === 'string') {
-    readable = createReadStream(contentOrFile);
-  } else {
-    readable = new Readable({
-      read() {
-        this.push(contentOrFile);
-        this.push(null);
-      },
-    });
-  }
-
-  let hasShrinkWrap = false;
-  const abortController = new AbortController();
-  const parser = tar.t({
-    // options.strict 默认为 false，会忽略 Recoverable errors，例如 tar 解析失败
-    // 详见 https://github.com/isaacs/node-tar#warnings-and-errors
-    onentry(entry: any) {
-      if (entry.path === 'package/npm-shrinkwrap.json') {
-        hasShrinkWrap = true;
-        abortController.abort();
-      }
-    },
-  });
-
   try {
-    await pipeline(readable, parser, { signal: abortController.signal });
-    return hasShrinkWrap;
-  } catch (e) {
-    if (e.code === 'ABORT_ERR') {
-      return hasShrinkWrap;
+    const input = typeof contentOrFile === 'string' ? createReadStream(contentOrFile) : contentOrFile;
+    for await (const entry of tar.entries(input)) {
+      if (entry.path === 'package/npm-shrinkwrap.json') return true;
     }
-    throw Object.assign(new Error('[hasShrinkWrapInTgz] Fail to parse input file'), { cause: e });
+    return false;
+  } catch (cause) {
+    throw new Error('[hasShrinkWrapInTgz] Fail to parse input file', { cause });
   }
 }
 
@@ -123,23 +104,13 @@ export function formatAuthor(author: string | AuthorType | undefined): AuthorTyp
 }
 
 export async function extractPackageJSON(tarballBytes: Buffer): Promise<PackageJSONType> {
-  return new Promise((resolve, reject) => {
-    Readable.from(tarballBytes).pipe(
-      tar.t({
-        filter: (name: string) => name === 'package/package.json',
-        onentry: async (entry: tar.ReadEntry) => {
-          const chunks: Buffer[] = [];
-          for await (const chunk of entry) {
-            chunks.push(chunk);
-          }
-          try {
-            const data = Buffer.concat(chunks);
-            return resolve(JSON.parse(data.toString()));
-          } catch {
-            reject(new Error('Error parsing package.json'));
-          }
-        },
-      }),
-    );
-  });
+  for await (const entry of tar.entries(tarballBytes)) {
+    if (entry.path !== 'package/package.json') continue;
+    try {
+      return JSON.parse(await entry.text());
+    } catch (cause) {
+      throw new Error('Error parsing package.json', { cause });
+    }
+  }
+  throw new Error('Error parsing package.json');
 }

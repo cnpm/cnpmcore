@@ -1,6 +1,6 @@
 {
   "name": "cnpmcore",
-  "version": "4.37.3",
+  "version": "4.37.17",
   "description": "Private NPM Registry for Enterprise",
   "keywords": [
     "npm",
@@ -83,8 +83,8 @@
     "tsc:prod": "npm run clean && tsc -p ./tsconfig.prod.json",
     "prepublishOnly": "npm run tsc:prod",
     "images": "npm run images:alpine && npm run images:debian",
-    "images:alpine": "docker build -t cnpmcore:alpine-latest -f .docker/alpine/Dockerfile .",
-    "images:debian": "docker build -t cnpmcore:latest -f .docker/debian/Dockerfile .",
+    "images:alpine": "docker build --pull -t cnpmcore:alpine-latest -f .docker/alpine/Dockerfile .",
+    "images:debian": "docker build --pull -t cnpmcore:latest -f .docker/debian/Dockerfile .",
     "start": "rm -f egg.status && eggctl start --daemon --ignore-stderr && node scripts/wait-for-ready.mjs && touch egg.status",
     "start:foreground": "eggctl start",
     "stop": "rm -f egg.status && sleep 15 && eggctl stop",
@@ -121,12 +121,13 @@
     "read-env-value": "^2.0.2",
     "semver": "^7.7.3",
     "ssri": "^14.0.0",
-    "tar": "^7.5.2",
-    "type-fest": "^5.3.1",
+    "tar": "^8.0.0",
+    "type-fest": "^6.0.0",
     "ua-parser-js": "^2.0.7",
     "validate-npm-package-name": "^8.0.0"
   },
   "devDependencies": {
+    "@e18e/eslint-plugin": "^0.8.1",
     "@eggjs/bin": "^8.1.0",
     "@eggjs/mock": "^7.1.0",
     "@eggjs/tsconfig": "^3.2.0",
@@ -136,18 +137,17 @@
     "@types/lodash-es": "^4.17.12",
     "@types/mime-types": "^3.0.1",
     "@types/mysql": "^2.15.27",
-    "@types/node": "^24.0.0",
+    "@types/node": "^26.0.0",
     "@types/node-rsa": "^1.1.4",
     "@types/npm-package-arg": "^6.1.4",
     "@types/pg": "^8.16.0",
     "@types/semver": "^7.7.1",
-    "@types/tar": "^7.0.0",
     "@types/validate-npm-package-name": "^4.0.2",
-    "@vitest/coverage-v8": "5.0.5",
+    "@vitest/coverage-v8": "5.1.2",
     "coffee": "^5.5.1",
     "typescript": "^7.0.2",
-    "vite-plus": "1.3.0",
-    "vitest": "5.0.5",
+    "vite-plus": "1.12.0",
+    "vitest": "5.1.2",
     "yaml": "^2.9.0"
   },
   "optionalDependencies": {
@@ -158,13 +158,13 @@
       "fast-xml-parser": "$fast-xml-parser"
     },
     "@vitest/coverage-v8": "$@vitest/coverage-v8",
-    "vite": "npm:@voidzero-dev/vite-plus-core@1.3.0",
-    "vitest": "5.0.5"
+    "vite": "npm:@voidzero-dev/vite-plus-core@8.4.5000",
+    "vitest": "5.1.2"
   },
   "engines": {
     "node": "^22.18.0 || ^24.11.0 || ^26.0.0"
   },
-  "packageManager": "npm@12.2.0",
+  "packageManager": "npm@12.2.3",
   "egg": {
     "typescript": true
   }
