@@ -203,7 +203,7 @@ export class ChangesStreamService extends AbstractService {
 
     // 创建同步任务
     for await (const change of stream) {
-      const { fullname, seq, rev } = change;
+      const { fullname, seq, rev, deleted } = change;
       lastPackage = fullname;
       lastSince = seq;
       const valid = await this.needSync(registry, fullname);
@@ -217,6 +217,7 @@ export class ChangesStreamService extends AbstractService {
             registryId: registry.registryId,
             skipDependencies: true,
             upstreamRev: rev,
+            upstreamDeleted: deleted,
             tips,
           });
           // the change was merged into an earlier task, which may read the document before the change is visible
@@ -224,6 +225,7 @@ export class ChangesStreamService extends AbstractService {
             await this.packageSyncerService.retryStalePackageLater(fullname, {
               registryId: registry.registryId,
               upstreamRev: rev,
+              upstreamDeleted: deleted,
             });
           }
           this.logger.info(
@@ -280,17 +282,12 @@ export class ChangesStreamService extends AbstractService {
   public async retryStalePackages() {
     const items = await this.delayQueueAdapter.findDue<StalePackageItem>(STALE_PACKAGE_QUEUE);
     for (const item of items) {
-      const { fullname, registryId, upstreamRev, upstreamRevRetries } = item;
+      const { fullname, registryId, upstreamRev, upstreamRevRetries, upstreamDeleted } = item;
       const tips = `Sync cause by stale upstream package, expected rev: ${upstreamRev}, retry: ${upstreamRevRetries}`;
       try {
-        // since the change, the package or its scope may have moved to another registry,
-        // or a newer change may have been synced
+        // the package or its scope may have moved to another registry since the change
         const registry = registryId && (await this.registryManagerService.findByRegistryId(registryId));
-        const valid =
-          registry &&
-          (await this.needSync(registry, fullname)) &&
-          !(await this.packageSyncerService.isNewerRevSynced(fullname, registryId, upstreamRev));
-        if (!valid) {
+        if (!registry || !(await this.needSync(registry, fullname))) {
           await this.delayQueueAdapter.remove(STALE_PACKAGE_QUEUE, item);
           this.logger.info('[ChangesStreamService.retryStalePackages:skip] fullname: %s, tips: %s', fullname, tips);
           continue;
@@ -302,6 +299,7 @@ export class ChangesStreamService extends AbstractService {
           skipDependencies: true,
           upstreamRev,
           upstreamRevRetries,
+          upstreamDeleted,
           tips,
         });
         const data = task.data as SyncPackageTaskOptions;

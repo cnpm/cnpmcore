@@ -25,7 +25,7 @@ export class RetryStalePackages {
   private readonly logger: Logger;
 
   async subscribe() {
-    if (this.config.cnpmcore.syncMode === SyncMode.none || !this.config.cnpmcore.enableChangesStream) return;
+    if (this.config.cnpmcore.syncMode === SyncMode.none) return;
     await this.cacheAdapter.usingLock('RetryStalePackages', 60, async () => {
       const count = await this.changesStreamService.retryStalePackages();
       this.logger.info('[RetryStalePackages:subscribe] retry %d packages', count);

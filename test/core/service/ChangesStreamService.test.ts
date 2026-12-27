@@ -201,21 +201,25 @@ describe('test/core/service/ChangesStreamService.test.ts', () => {
         data: {
           results: [
             { seq: 2, id: 'foo', changes: [{ rev: '1-a' }] },
-            { seq: 3, id: 'bar', changes: [{ rev: '7-b' }] },
+            { seq: 3, id: 'bar', changes: [{ rev: '7-b' }], deleted: true },
             // merged into the waiting task of the first change
-            { seq: 4, id: 'foo', changes: [{ rev: '2-c' }] },
+            { seq: 4, id: 'foo', changes: [{ rev: '2-c' }], deleted: true },
           ],
         },
       });
       await changesStreamService.executeSync('1', task);
-      for (const [name, rev] of [
-        ['foo', '1-a'],
-        ['bar', '7-b'],
-      ]) {
+      for (const [name, rev, deleted] of [
+        ['foo', '1-a', undefined],
+        ['bar', '7-b', true],
+      ] as const) {
         const syncTask = await taskRepository.findTaskByTargetName(name, TaskType.SyncPackage);
-        assert.equal((syncTask?.data as SyncPackageTaskOptions | undefined)?.upstreamRev, rev);
+        const data = syncTask?.data as SyncPackageTaskOptions | undefined;
+        assert.equal(data?.upstreamRev, rev);
+        assert.equal(data?.upstreamDeleted, deleted);
       }
-      assert.deepEqual(retries, [['foo', { registryId: task.data.registryId, upstreamRev: '2-c' }]]);
+      assert.deepEqual(retries, [
+        ['foo', { registryId: task.data.registryId, upstreamRev: '2-c', upstreamDeleted: true }],
+      ]);
     });
 
     it('should update since even not taskCount', async () => {

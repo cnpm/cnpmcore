@@ -534,6 +534,7 @@ describe('test/core/service/PackageSyncerService/executeTask.test.ts', () => {
     describe('retryStalePackages()', () => {
       const name = 'cnpmcore-test-sync-deprecated';
       const minute = 60_000;
+      const day = 24 * 60 * minute;
 
       let changesStreamService: ChangesStreamService;
       let registryId: string;
@@ -545,20 +546,19 @@ describe('test/core/service/PackageSyncerService/executeTask.test.ts', () => {
 
       const tarball = `https://registry.npmjs.org/${name}/-/${name}-0.0.0.tgz`;
 
-      async function mockTarball(persist = true) {
+      async function mockTarball() {
         app.mockHttpclient(tarball, 'GET', {
           data: await TestUtil.readFixturesFile('registry.npmjs.org/foobar/-/foobar-1.0.0.tgz'),
-          persist,
         });
       }
 
       // sync the manifest with the given rev, or 404
-      async function syncManifest(rev?: string, publishTime = new Date().toISOString()) {
+      async function syncManifest(rev?: string, changes?: object) {
         if (rev) {
           const manifest = await TestUtil.readFixturesJSONFile(`registry.npmjs.org/${name}.json`);
-          manifest.time['0.0.0'] = publishTime;
+          manifest.time['0.0.0'] = new Date().toISOString();
           app.mockHttpclient(`https://registry.npmjs.org/${name}`, 'GET', {
-            data: { ...manifest, _rev: rev },
+            data: { ...manifest, _rev: rev, ...changes },
             persist: false,
           });
         } else {
@@ -579,16 +579,6 @@ describe('test/core/service/PackageSyncerService/executeTask.test.ts', () => {
       async function getVersions() {
         const { data } = await packageManagerService.listPackageFullManifests('', name);
         return data ? Object.keys(data.versions ?? {}) : undefined;
-      }
-
-      async function getWaitingRevs() {
-        const revs: (string | undefined)[] = [];
-        let task = await packageSyncerService.findExecuteTask();
-        while (task) {
-          revs.push((task.data as SyncPackageTaskOptions).upstreamRev);
-          task = await packageSyncerService.findExecuteTask();
-        }
-        return revs;
       }
 
       // run the retries that are due after the given time
@@ -648,126 +638,150 @@ describe('test/core/service/PackageSyncerService/executeTask.test.ts', () => {
           assert.equal(await retryAfter(60 * minute), 0);
         });
 
-        it(`should not bring back a removed package with an old manifest (packument: ${usePackument})`, async () => {
+        it(`should remove a deleted package without waiting (packument: ${usePackument})`, async () => {
           mock(app.config.cnpmcore.experimental, 'syncPackageWithPackument', usePackument);
           await mockTarball();
           await packageSyncerService.createTask(name, { registryId, upstreamRev: '2-abc' });
           await syncManifest('2-abc');
           assert.deepEqual(await getVersions(), ['0.0.0']);
 
-          await packageSyncerService.createTask(name, { registryId, upstreamRev: '3-abc' });
-          let { log } = await syncManifest();
+          // the old manifest is still served
+          await packageSyncerService.createTask(name, { registryId, upstreamRev: '3-abc', upstreamDeleted: true });
+          let { task, log } = await syncManifest('2-abc');
+          assert.equal(task.error, 'Upstream has not reached rev 3-abc');
+          assert.equal(await retryAfter(2 * minute), 1);
+
+          ({ task, log } = await syncManifest());
+          assert.equal(task.state, TaskState.Success);
           assert.match(log, /was removed in remote registry/);
           assert.deepEqual(await getVersions(), []);
-          assert.equal(await retryAfter(2 * minute), 1);
-
-          ({ log } = await syncManifest('2-abc'));
-          assert.match(log, /Upstream has not reached rev 3-abc, will sync again in 5 minutes/);
-          assert.deepEqual(await getVersions(), []);
+          assert.equal(await retryAfter(2 * day), 0);
         });
 
-        it(`should cancel a retry when a newer change is synced (packument: ${usePackument})`, async () => {
+        for (const upstreamRev of [undefined, '3-abc']) {
+          it(`should keep a package on 404 until the last retry (packument: ${usePackument}, rev: ${upstreamRev})`, async () => {
+            mock(app.config.cnpmcore.experimental, 'syncPackageWithPackument', usePackument);
+            await mockTarball();
+            await packageSyncerService.createTask(name, { registryId, upstreamRev: '2-abc' });
+            await syncManifest('2-abc');
+
+            await packageSyncerService.createTask(name, { upstreamRev });
+            for (const delay of [1, 5, 30, 24 * 60]) {
+              const { task, log } = await syncManifest();
+              assert.equal(task.state, TaskState.Fail);
+              assert.match(task.error, /Package not found, status 404/);
+              assert.ok(log.includes(`Keep the package, will check again in ${delay} minutes before removing it`));
+              assert.deepEqual(await getVersions(), ['0.0.0']);
+              assert.equal(await retryAfter((delay - 0.1) * minute), 0);
+              assert.equal(await retryAfter((delay + 0.1) * minute), 1);
+            }
+            const { task, log } = await syncManifest();
+            assert.equal(task.state, TaskState.Success);
+            assert.match(log, /was removed in remote registry/);
+            assert.deepEqual(await getVersions(), []);
+            assert.equal(await retryAfter(2 * day), 0);
+          });
+        }
+
+        it(`should stop checking a package on 404 when it is back (packument: ${usePackument})`, async () => {
+          mock(app.config.cnpmcore.experimental, 'syncPackageWithPackument', usePackument);
+          await mockTarball();
+          await packageSyncerService.createTask(name);
+          await syncManifest('2-abc');
+          await packageSyncerService.createTask(name);
+          await syncManifest();
+          assert.equal(await retryAfter(2 * minute), 1);
+
+          const { task } = await syncManifest('2-abc');
+          assert.equal(task.state, TaskState.Success);
+          assert.deepEqual(await getVersions(), ['0.0.0']);
+          assert.equal(await retryAfter(2 * day), 0);
+        });
+
+        it(`should not go back to an older manifest than the last one (packument: ${usePackument})`, async () => {
           mock(app.config.cnpmcore.experimental, 'syncPackageWithPackument', usePackument);
           app.mockHttpclient(tarball, 'GET', { status: 404, data: '', persist: false });
           await packageSyncerService.createTask(name, { registryId, upstreamRev: '2-abc' });
-          const { log } = await syncManifest('2-abc');
-          assert.match(log, /will sync again in 1 minutes/);
+          let { task, log } = await syncManifest('2-abc');
+          assert.match(log, /Tarball of version 0.0.0 is not available, will sync again in 1 minutes/);
 
           await mockTarball();
           await packageSyncerService.createTask(name, { registryId, upstreamRev: '3-abc' });
-          const { task } = await syncManifest('3-abc');
+          ({ task } = await syncManifest('3-abc'));
           assert.equal(task.state, TaskState.Success);
+
+          // the manifest matches the change of the retry, but a newer one was used already
+          for (const delay of [1, 5, 30]) {
+            assert.equal(await retryAfter((delay + 0.1) * minute), 1);
+            ({ task } = await syncManifest('2-abc'));
+            assert.equal((task.data as SyncPackageTaskOptions).upstreamRev, '2-abc');
+            assert.equal(task.state, TaskState.Fail);
+            assert.equal(task.error, 'Upstream has not reached rev 3');
+          }
+          assert.equal(await retryAfter(2 * day), 0);
           assert.deepEqual(await getVersions(), ['0.0.0']);
-
-          assert.equal(await retryAfter(2 * minute), 1);
-          assert.equal(await packageSyncerService.findExecuteTask(), null);
-          assert.equal(await retryAfter(60 * minute), 0);
         });
 
-        it(`should cancel a retry when a newer change removed the package (packument: ${usePackument})`, async () => {
+        it(`should sync a missing version with the retry of an older change (packument: ${usePackument})`, async () => {
           mock(app.config.cnpmcore.experimental, 'syncPackageWithPackument', usePackument);
-          await packageSyncerService.createTask(name, { registryId, upstreamRev: '1-abc' });
-          await syncManifest();
-
-          await packageSyncerService.createTask(name, { registryId, upstreamRev: '2-abc' });
-          app.mockHttpclient(`https://registry.npmjs.org/${name}`, 'GET', {
-            data: { _id: name, _rev: '2-abc', name, time: { unpublished: { time: new Date().toISOString() } } },
-            persist: false,
-          });
-          const task = await packageSyncerService.findExecuteTask();
-          assert.ok(task);
-          await packageSyncerService.executeTask(task);
-          assert.match(task.error, /Package not exists/);
-
-          assert.equal(await retryAfter(2 * minute), 1);
-          assert.equal(await packageSyncerService.findExecuteTask(), null);
-        });
-
-        it(`should keep the retries when a newer change is not synced completely (packument: ${usePackument})`, async () => {
-          mock(app.config.cnpmcore.experimental, 'syncPackageWithPackument', usePackument);
-          mock(app.config.cnpmcore, 'syncDeleteOnNotFound', true);
-          await mockTarball(false);
-          await packageSyncerService.createTask(name, { registryId, upstreamRev: '1-abc' });
-          await syncManifest('1-abc');
-          await packageSyncerService.createTask(name, { registryId, upstreamRev: '2-abc' });
-          await syncManifest();
-
-          await mockTarball(false);
-          mock(packageManagerService, 'publish', async () => {
-            throw new Error('mock publish error');
-          });
-          await packageSyncerService.createTask(name, { registryId, upstreamRev: '3-abc' });
-          let { task, log } = await syncManifest('3-abc');
-          assert.equal(task.state, TaskState.Success);
-          assert.match(log, /mock publish error/);
-          assert.doesNotMatch(log, /will sync again/);
-          assert.equal(await retryAfter(2 * minute), 1);
-
           app.mockHttpclient(tarball, 'GET', { status: 404, data: '', persist: false });
-          ({ task, log } = await syncManifest('3-abc'));
+          await packageSyncerService.createTask(name, { registryId, upstreamRev: '2-abc' });
+          await syncManifest('2-abc');
+
+          await mockTarball();
+          mock.errorOnce(packageManagerService, 'publish', 'mock publish error');
+          await packageSyncerService.createTask(name, { registryId, upstreamRev: '3-abc' });
+          let { task } = await syncManifest('3-abc');
+          assert.match(task.error, /mock publish error/);
+          assert.equal(await getVersions(), undefined);
+
+          assert.equal(await retryAfter(2 * minute), 1);
+          ({ task } = await syncManifest('3-abc'));
           assert.equal((task.data as SyncPackageTaskOptions).upstreamRev, '2-abc');
-          assert.match(log, /Tarball of version 0.0.0 is not available, will sync again in 5 minutes/);
-          assert.equal(await retryAfter(6 * minute), 1);
-          assert.deepEqual(await getWaitingRevs(), ['2-abc']);
-        });
-
-        it(`should not postpone a retry when a newer change was synced meanwhile (packument: ${usePackument})`, async () => {
-          mock(app.config.cnpmcore.experimental, 'syncPackageWithPackument', usePackument);
-          await mockTarball();
-          await packageSyncerService.createTask(name, { registryId, upstreamRev: '2-abc' });
-          await syncManifest();
-
-          const newerTask = await packageSyncerService.createTask(name, { registryId, upstreamRev: '3-abc' });
-          mock(packageSyncerService, 'createTask', async () => {
-            await syncManifest('3-abc');
-            return newerTask;
-          });
-          assert.equal(await retryAfter(2 * minute), 1);
+          assert.equal(task.state, TaskState.Success);
           assert.deepEqual(await getVersions(), ['0.0.0']);
-
-          assert.equal(await retryAfter(4 * minute), 1);
-          assert.deepEqual(await getWaitingRevs(), []);
-          assert.equal(await retryAfter(60 * minute), 0);
         });
 
-        it(`should keep a retry when the newer rev was synced before the change (packument: ${usePackument})`, async () => {
+        for (const unpublished of [true, false]) {
+          it(`should not bring back a removed package with the retry of an older change (packument: ${usePackument}, unpublished: ${unpublished})`, async () => {
+            mock(app.config.cnpmcore.experimental, 'syncPackageWithPackument', usePackument);
+            await packageSyncerService.createTask(name, { registryId, upstreamRev: '1-abc' });
+            await syncManifest();
+
+            await packageSyncerService.createTask(name, { registryId, upstreamRev: '2-abc', upstreamDeleted: true });
+            const time = { unpublished: { time: new Date().toISOString() } };
+            let { task } = await syncManifest(unpublished ? '2-abc' : undefined, { time, versions: undefined });
+            assert.match(task.error, /Package not exists/);
+
+            assert.equal(await retryAfter(2 * minute), 1);
+            ({ task } = await syncManifest('1-abc'));
+            assert.equal((task.data as SyncPackageTaskOptions).upstreamRev, '1-abc');
+            assert.equal(task.error, 'Upstream has not reached rev 2');
+            assert.equal(await getVersions(), undefined);
+          });
+        }
+
+        it(`should sync a change when the rev has started again (packument: ${usePackument})`, async () => {
           mock(app.config.cnpmcore.experimental, 'syncPackageWithPackument', usePackument);
-          mock(app.config.cnpmcore, 'syncDeleteOnNotFound', false);
           await mockTarball();
-          await packageSyncerService.createTask(name, { registryId, upstreamRev: '5-abc' });
-          await syncManifest('5-abc');
-          await packageSyncerService.createTask(name, { registryId, upstreamRev: '1-abc' });
+          await packageSyncerService.createTask(name, { registryId, upstreamRev: '5-abc', upstreamDeleted: true });
           await syncManifest();
+          await packageSyncerService.createTask(name, { registryId, upstreamRev: '2-abc' });
+          await syncManifest('1-abc');
 
           assert.equal(await retryAfter(2 * minute), 1);
-          assert.deepEqual(await getWaitingRevs(), ['1-abc']);
+          const { task } = await syncManifest('2-abc');
+          assert.equal(task.state, TaskState.Success);
+          assert.deepEqual(await getVersions(), ['0.0.0']);
         });
 
         it(`should sync again when the tarball of a new version is not available (packument: ${usePackument})`, async () => {
           mock(app.config.cnpmcore.experimental, 'syncPackageWithPackument', usePackument);
           app.mockHttpclient(tarball, 'GET', { status: 404, data: '', persist: false });
           await packageSyncerService.createTask(name, { registryId, upstreamRev: '2-abc' });
-          let { task, log } = await syncManifest('2-abc', new Date(Date.now() - 59 * minute).toISOString());
+          let { task, log } = await syncManifest('2-abc', {
+            time: { '0.0.0': new Date(Date.now() - 59 * minute).toISOString() },
+          });
           assert.equal(task.state, TaskState.Fail);
           assert.match(log, /Tarball of version 0\.0\.0 is not available, will sync again in 1 minutes/);
           assert.equal(await retryAfter(2 * minute), 1);
@@ -784,7 +798,9 @@ describe('test/core/service/PackageSyncerService/executeTask.test.ts', () => {
           mock(app.config.cnpmcore.experimental, 'syncPackageWithPackument', usePackument);
           app.mockHttpclient(tarball, 'GET', { status: 404, data: '', persist: false });
           await packageSyncerService.createTask(name, { registryId, upstreamRev: '2-abc' });
-          const { log } = await syncManifest('2-abc', new Date(Date.now() - 61 * minute).toISOString());
+          const { log } = await syncManifest('2-abc', {
+            time: { '0.0.0': new Date(Date.now() - 61 * minute).toISOString() },
+          });
           assert.match(log, /download tarball error/);
           assert.doesNotMatch(log, /will sync again/);
           assert.equal(await retryAfter(60 * minute), 0);
@@ -849,7 +865,7 @@ describe('test/core/service/PackageSyncerService/executeTask.test.ts', () => {
         assert.equal(versions.length, 2);
       });
 
-      it('should treat 404 as deleted and remove all versions by default', async () => {
+      it('should remove all versions on 404 when the changes stream announced the removal', async () => {
         app.mockHttpclient('https://registry.npmjs.org/foobar', 'GET', {
           status: 404,
           data: '{"error":"Not found"}',
@@ -857,6 +873,8 @@ describe('test/core/service/PackageSyncerService/executeTask.test.ts', () => {
         });
         await packageSyncerService.createTask('foobar', {
           skipDependencies: true,
+          upstreamRev: '2-abc',
+          upstreamDeleted: true,
         });
         const task = await packageSyncerService.findExecuteTask();
         assert.ok(task);
@@ -876,7 +894,7 @@ describe('test/core/service/PackageSyncerService/executeTask.test.ts', () => {
         app.mockAgent().assertNoPendingInterceptors();
       });
 
-      it('should block the package on 404 when syncDeleteMode = block', async () => {
+      it('should block the package on 404 when the removal was announced and syncDeleteMode = block', async () => {
         mock(app.config.cnpmcore, 'syncDeleteMode', 'block');
         app.mockHttpclient('https://registry.npmjs.org/foobar', 'GET', {
           status: 404,
@@ -885,6 +903,8 @@ describe('test/core/service/PackageSyncerService/executeTask.test.ts', () => {
         });
         await packageSyncerService.createTask('foobar', {
           skipDependencies: true,
+          upstreamRev: '2-abc',
+          upstreamDeleted: true,
         });
         const task = await packageSyncerService.findExecuteTask();
         assert.ok(task);
@@ -1877,7 +1897,7 @@ describe('test/core/service/PackageSyncerService/executeTask.test.ts', () => {
       await packageSyncerService.createTask(name);
       await executeTask();
 
-      await packageSyncerService.createTask(name);
+      await packageSyncerService.createTask(name, { upstreamRev: '9-abc', upstreamDeleted: true });
       mock.errorOnce(NPMRegistry.prototype, 'getFullManifestsBuffer', 'mock error');
       let task = await executeTask();
       assert.equal(task?.state, TaskState.Waiting);

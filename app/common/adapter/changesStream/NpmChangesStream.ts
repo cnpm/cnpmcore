@@ -65,11 +65,13 @@ export class NpmChangesStream extends AbstractChangeStream {
         const seq = String(change.seq);
         const fullname = change.id;
         const rev = change.changes?.at(-1)?.rev;
+        const deleted = change.deleted;
         if (seq && fullname && seq !== since) {
           const change = {
             fullname,
             seq,
             rev,
+            deleted,
           };
           yield change;
         }

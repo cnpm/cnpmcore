@@ -49,6 +49,8 @@ export interface SyncPackageTaskOptions {
   // revision that the changes stream announced, sync again later when the registry still returns an older document
   upstreamRev?: string;
   upstreamRevRetries?: number;
+  // the changes stream announced that the package was deleted
+  upstreamDeleted?: boolean;
 }
 
 export interface UpdateProxyCacheTaskOptions {
@@ -76,6 +78,7 @@ export interface CreateSyncPackageTaskData extends TaskBaseData {
   specificVersions?: string[];
   upstreamRev?: string;
   upstreamRevRetries?: number;
+  upstreamDeleted?: boolean;
 }
 
 export interface CreateUpdateProxyCacheTaskData extends TaskBaseData {
@@ -171,6 +174,7 @@ export class Task<T extends TaskBaseData = TaskBaseData> extends Entity {
         specificVersions: options?.specificVersions,
         upstreamRev: options?.upstreamRev,
         upstreamRevRetries: options?.upstreamRevRetries,
+        upstreamDeleted: options?.upstreamDeleted,
       },
     };
     const task = this.create(data);
