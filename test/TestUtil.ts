@@ -68,7 +68,7 @@ export class TestUtil {
   private static connection: any;
   private static truncateSql: string;
   private static _app: any;
-  private static backgroundWorkTracked = false;
+  private static workerReady = false;
   private static tmpDirs: string[] = [];
   private static ua = 'npm/7.0.0 cnpmcore-unittest/1.0.0';
 
@@ -128,15 +128,20 @@ export class TestUtil {
     }
   }
 
-  /**
-   * Event handlers and background tasks can outlive the request that started them. Let the
-   * `app.backgroundTasksFinished()` that runs after each test wait for them too, or they may
-   * write to the database after it was emptied for the next test.
-   */
-  static async trackBackgroundWork() {
-    if (this.backgroundWorkTracked) return;
-    this.backgroundWorkTracked = true;
+  /** Prepare the app of this Vitest worker. Only the first call does something. */
+  static async setupWorker() {
+    if (this.workerReady) return;
+    this.workerReady = true;
     const { app } = this;
+
+    // Workers publish the same packages at the same time, so each one needs its own bucket.
+    if (process.env.CNPMCORE_NFS_TYPE === 's3') {
+      app.config.nfs.client.config.bucket += `-${process.env.VITEST_POOL_ID}`;
+    }
+
+    // Event handlers and background tasks can outlive the request that started them. Let the
+    // `app.backgroundTasksFinished()` that runs after each test wait for them too, or they may
+    // write to the database after it was emptied for the next test.
     const track = <T>(work: Promise<T>) => {
       app._backgroundTasks.push(work.catch(() => {}));
       return work;
