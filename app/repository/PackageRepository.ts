@@ -322,6 +322,14 @@ export class PackageRepository extends AbstractRepository {
     await this.savePackage(pkgEntity);
   }
 
+  // only size, shasum and integrity can be updated
+  async updateDist(dist: DistEntity): Promise<void> {
+    await this.Dist.update(
+      { distId: dist.distId },
+      { size: dist.size, shasum: dist.shasum, integrity: dist.integrity },
+    );
+  }
+
   async removePackageDist(pkgEntity: PackageEntity, isFullManifests: boolean): Promise<void> {
     const dist = isFullManifests ? pkgEntity.manifestsDist : pkgEntity.abbreviatedsDist;
     if (!dist) return;
