@@ -172,12 +172,14 @@ export class PackageSyncerService extends AbstractService {
   }
 
   // only for tasks that a change of the upstream registry caused
+  // returns the delay, or undefined when it will not sync again
   private async _retryStaleTaskLater(task: Task, reason: string, logs: string[]) {
     const options = task.data as SyncPackageTaskOptions;
     if (!options.upstreamRev) return;
     const delay = await this.retryStalePackageLater(task.targetName, options);
     if (!delay) return;
     logs.push(`[${isoNow()}] ⏳ ${reason}, will sync again in ${delay / 60_000} minutes`);
+    return delay;
   }
 
   public async findTask(taskId: string) {
@@ -682,10 +684,26 @@ data sample: ${remoteData.subarray(0, 200).toString()}`;
       return;
     }
 
-    // the registry has not caught up with its changes stream: sync what it returns now, and sync again later
+    // the registry has not caught up with its changes stream yet, sync again later
     const { upstreamRev } = task.data as SyncPackageTaskOptions;
-    if (status === 404 || getManifestRevNumber(remoteData) < getRevNumber(upstreamRev)) {
-      await this._retryStaleTaskLater(task, `Upstream has not reached rev ${upstreamRev}`, logs);
+    const isOldManifest = getManifestRevNumber(remoteData) < getRevNumber(upstreamRev);
+    if (status === 404 || isOldManifest) {
+      const reason = `Upstream has not reached rev ${upstreamRev}`;
+      const delay = await this._retryStaleTaskLater(task, reason, logs);
+      if (delay && isOldManifest) {
+        // an old manifest can remove a new version or bring back a removed one, so only use it after the last retry
+        task.error = reason;
+        logs.push(`[${isoNow()}] ❌ Synced ${fullname} fail, ${task.error}, log: ${logUrl}`);
+        logs.push(`[${isoNow()}] ❌❌❌❌❌ ${fullname} ❌❌❌❌❌`);
+        this.logger.info(
+          '[PackageSyncerService.executeTask:fail-old-manifest] taskId: %s, targetName: %s, %s',
+          task.taskId,
+          task.targetName,
+          task.error,
+        );
+        await this.taskService.finishTask(task, TaskState.Fail, logs.join('\n'));
+        return;
+      }
     }
 
     if (status === 404) {

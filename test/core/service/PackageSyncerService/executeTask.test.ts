@@ -571,6 +571,11 @@ describe('test/core/service/PackageSyncerService/executeTask.test.ts', () => {
         return { task, log: await TestUtil.readStreamToLog(stream) };
       }
 
+      async function getVersions() {
+        const { data } = await packageManagerService.listPackageFullManifests('', name);
+        return data ? Object.keys(data.versions ?? {}) : undefined;
+      }
+
       // run the retries that are due after the given time
       async function retryAfter(ms: number) {
         const dateNow = Date.now;
@@ -604,25 +609,46 @@ describe('test/core/service/PackageSyncerService/executeTask.test.ts', () => {
             ({ task, log } = await syncManifest('2-abc'));
             assert.equal(task.state, TaskState.Success);
             assert.doesNotMatch(log, /will sync again/);
-            const { data } = await packageManagerService.listPackageFullManifests('', name);
-            assert.deepEqual(Object.keys(data?.versions ?? {}), ['0.0.0']);
+            assert.deepEqual(await getVersions(), ['0.0.0']);
             assert.equal(await retryAfter(60 * minute), 0);
           });
         }
 
-        it(`should sync again when the manifest is older than the change (packument: ${usePackument})`, async () => {
+        it(`should not use a manifest that is older than the change before the last retry (packument: ${usePackument})`, async () => {
           mock(app.config.cnpmcore.experimental, 'syncPackageWithPackument', usePackument);
           await mockTarball();
           await packageSyncerService.createTask(name, { registryId, upstreamRev: '10-abc' });
-          let { task, log } = await syncManifest('9-abc');
-          assert.equal(task.state, TaskState.Success);
-          assert.match(log, /Upstream has not reached rev 10-abc, will sync again in 1 minutes/);
-          assert.equal(await retryAfter(2 * minute), 1);
-
-          ({ task, log } = await syncManifest('11-abc'));
+          for (const delay of [1, 5, 30]) {
+            const { task, log } = await syncManifest('9-abc');
+            assert.equal(task.state, TaskState.Fail);
+            assert.equal(task.error, 'Upstream has not reached rev 10-abc');
+            assert.ok(log.includes(`Upstream has not reached rev 10-abc, will sync again in ${delay} minutes`));
+            assert.equal(await getVersions(), undefined);
+            assert.equal(await retryAfter((delay + 1) * minute), 1);
+          }
+          const { task, log } = await syncManifest('9-abc');
           assert.equal(task.state, TaskState.Success);
           assert.doesNotMatch(log, /will sync again/);
+          assert.deepEqual(await getVersions(), ['0.0.0']);
           assert.equal(await retryAfter(60 * minute), 0);
+        });
+
+        it(`should not bring back a removed package with an old manifest (packument: ${usePackument})`, async () => {
+          mock(app.config.cnpmcore.experimental, 'syncPackageWithPackument', usePackument);
+          await mockTarball();
+          await packageSyncerService.createTask(name, { registryId, upstreamRev: '2-abc' });
+          await syncManifest('2-abc');
+          assert.deepEqual(await getVersions(), ['0.0.0']);
+
+          await packageSyncerService.createTask(name, { registryId, upstreamRev: '3-abc' });
+          let { log } = await syncManifest();
+          assert.match(log, /was removed in remote registry/);
+          assert.deepEqual(await getVersions(), []);
+          assert.equal(await retryAfter(2 * minute), 1);
+
+          ({ log } = await syncManifest('2-abc'));
+          assert.match(log, /Upstream has not reached rev 3-abc, will sync again in 5 minutes/);
+          assert.deepEqual(await getVersions(), []);
         });
 
         it(`should sync again when the tarball of a new version is not available (packument: ${usePackument})`, async () => {
@@ -638,8 +664,7 @@ describe('test/core/service/PackageSyncerService/executeTask.test.ts', () => {
           ({ task, log } = await syncManifest('2-abc'));
           assert.equal(task.state, TaskState.Success);
           assert.doesNotMatch(log, /will sync again/);
-          const { data } = await packageManagerService.listPackageFullManifests('', name);
-          assert.deepEqual(Object.keys(data?.versions ?? {}), ['0.0.0']);
+          assert.deepEqual(await getVersions(), ['0.0.0']);
           assert.equal(await retryAfter(60 * minute), 0);
         });
 
