@@ -47,6 +47,8 @@ prepare_worker_database() {
   mysql $param -e "DROP DATABASE IF EXISTS $1; CREATE DATABASE $1 CHARACTER SET utf8"
   cat $sql_files | mysql $param "$1"
 }
+# if one fails, let the others finish before this script exits
+trap wait EXIT
 # VITEST_POOL_ID starts from 1. Run 8 at a time, to stay below the connection limit of the server.
 for ((i = 1; i <= max_workers; i += 8)); do
   pids=()

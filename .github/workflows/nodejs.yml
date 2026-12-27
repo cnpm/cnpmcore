@@ -17,6 +17,8 @@ env:
   # Each Vitest worker needs its own database. Vitest would leave one of the runner's 4 cores unused.
   CNPMCORE_TEST_WORKERS: 4
   VITEST_MAX_WORKERS: 4
+  # for .github/start-services.sh
+  DOCKER_IN_MEMORY: true
 
 jobs:
   zizmor:

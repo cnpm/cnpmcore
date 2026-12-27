@@ -36,7 +36,7 @@ jobs:
         background: true
         timeout-minutes: 3
         run: |
-          docker compose -f .github/compose.yml up --detach --wait mysql-latest redis-latest
+          bash .github/start-services.sh mysql-latest redis-latest
           bash ./prepare-database-mysql.sh
         env:
           MYSQL_DATABASE: cnpmcore

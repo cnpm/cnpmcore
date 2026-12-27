@@ -131,8 +131,9 @@ export class TestUtil {
   /** Prepare the app of this Vitest worker. Only the first call does something. */
   static async setupWorker() {
     if (this.workerReady) return;
-    this.workerReady = true;
     const { app } = this;
+    const eventBus = await app.getEventbus();
+    this.workerReady = true;
 
     // Workers publish the same packages at the same time, so each one needs its own bucket.
     if (process.env.CNPMCORE_NFS_TYPE === 's3') {
@@ -147,7 +148,6 @@ export class TestUtil {
       return work;
     };
 
-    const eventBus = await app.getEventbus();
     const doEmit = eventBus.doEmit.bind(eventBus);
     eventBus.doEmit = (...args: unknown[]) => track(doEmit(...args));
 

@@ -56,6 +56,8 @@ prepare_worker_database() {
   createdb $param --echo --encoding=UTF8 "$1"
   cat $sql_files | psql $param --set=ON_ERROR_STOP=1 --dbname="$1" --quiet
 }
+# if one fails, let the others finish before this script exits
+trap wait EXIT
 # VITEST_POOL_ID starts from 1. Run 8 at a time, to stay below the connection limit of the server.
 for ((i = 1; i <= max_workers; i += 8)); do
   pids=()
