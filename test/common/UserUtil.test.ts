@@ -19,6 +19,13 @@ describe('test/common/UserUtil.test.ts', () => {
       assert.equal(hash, sha512('hello'));
       assert.notEqual(hash, sha512('world'));
     });
+
+    it('should keep the digest that stored token keys use', () => {
+      assert.equal(
+        sha512('cnpm_中文'),
+        '0cfa7c9b41e7eb057d25e0a6b4fdd604f4395814ca73f8799dcb17d9e22311a2eab97fbb4c391c67985221c011a091360ba51c4f2cbcc69b1cfaa6bf6a13893c',
+      );
+    });
   });
 
   describe('getUAInfo()', () => {
