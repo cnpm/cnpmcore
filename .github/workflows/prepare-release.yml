@@ -26,28 +26,40 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: master
-          # The changelog lists every commit since the last release tag.
+          # The changelog starts from the last release tag.
           fetch-depth: 0
           persist-credentials: false
 
-      - name: Bump version and update changelog
+      - name: Bump version
         id: bump
         env:
           VERSION: ${{ inputs.version }}
         run: |
           set -euo pipefail
           npm version "$VERSION" --no-git-tag-version
-          version=$(jq -r .version package.json)
-          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "version=$(jq -r .version package.json)" >> "$GITHUB_OUTPUT"
 
-          # List user-facing changes first, starting from the last stable release.
+      - name: Update changelog
+        env:
+          VERSION: ${{ steps.bump.outputs.version }}
+          GH_TOKEN: ${{ secrets.GIT_TOKEN }}
+        run: |
+          set -euo pipefail
+          # GitHub lists the pull requests merged since the last stable release
+          # with their authors, and then the new contributors.
           previous=$(git describe --tags --abbrev=0 --match 'v*' --exclude '*-*')
-          commits=$(git log --first-parent --format="* %s ([%h](https://github.com/$GITHUB_REPOSITORY/commit/%h))" "$previous..HEAD")
+          generated=$(gh api "repos/$GITHUB_REPOSITORY/releases/generate-notes" --jq .body \
+            -f "tag_name=v$VERSION" -f "target_commitish=$(git rev-parse HEAD)" -f "previous_tag_name=$previous")
+          changes=$(sed -n '/^## New Contributors/q; /^\* /p' <<< "$generated")
           {
-            echo "## $version ($(date -u +%F))"
+            echo "## $VERSION ($(date -u +%F))"
             echo
-            grep -E '^\* (feat|fix|perf)' <<< "$commits" || true
-            grep -vE '^\* (feat|fix|perf)' <<< "$commits" || true
+            # User-facing changes first.
+            grep -E '^\* (feat|fix|perf)' <<< "$changes" || true
+            grep -vE '^\* (feat|fix|perf)' <<< "$changes" || true
+            echo
+            # Only versions use a second-level heading in CHANGELOG.md.
+            sed -nE '/^(## New Contributors|\*\*Full Changelog)/,$ { s/^## /### /; p }' <<< "$generated"
             echo
           } > "$RUNNER_TEMP/notes.md"
           # Insert the new section below the "# Changelog" title and its blank line.
