@@ -2636,8 +2636,6 @@ describe('test/core/service/PackageSyncerService/executeTaskWithPackument.test.t
       let data = await packageManagerService.listPackageFullManifests('', name);
       // console.log(data.data);
       assert(data.data?.versions['0.0.0']);
-      // the new latest version saves its README to the package manifests in the background
-      await app.backgroundTasksFinished();
 
       mock.data(NPMRegistry.prototype, 'getFullManifestsBuffer', {
         data: Buffer.from(
@@ -2684,6 +2682,8 @@ describe('test/core/service/PackageSyncerService/executeTaskWithPackument.test.t
       assert.ok(task);
       assert.equal(task.targetName, name);
       await packageSyncerService.executeTask(task);
+      // the latest tag moved, so a background job saves the README of 1.0.0 to the package manifests
+      await app.backgroundTasksFinished();
       stream = await packageSyncerService.findTaskLog(task);
       assert.ok(stream);
       log = await TestUtil.readStreamToLog(stream);
@@ -2699,7 +2699,6 @@ describe('test/core/service/PackageSyncerService/executeTaskWithPackument.test.t
       assert(data.data?.versions['1.2.0']);
       // 99.0.0-beta.0 was skipped
       assert(!data.data?.versions['99.0.0-beta.0']);
-      await app.backgroundTasksFinished();
 
       // again should allow with whitelist
       mock.data(NPMRegistry.prototype, 'getFullManifestsBuffer', {
