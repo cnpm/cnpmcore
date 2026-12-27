@@ -52,6 +52,7 @@ export const cnpmcoreConfig: CnpmcoreConfig = {
   },
   enableWebAuthn: env('CNPMCORE_CONFIG_ENABLE_WEB_AUTHN', 'boolean', false),
   enableTokenCidrWhitelist: env('CNPMCORE_CONFIG_ENABLE_TOKEN_CIDR_WHITELIST', 'boolean', false),
+  enablePrivateChangesFilter: env('CNPMCORE_CONFIG_ENABLE_PRIVATE_CHANGES_FILTER', 'boolean', false),
   enableCDN: false,
   cdnCacheControlHeader: 'public, max-age=300',
   cdnVaryHeader: 'Accept, Accept-Encoding',

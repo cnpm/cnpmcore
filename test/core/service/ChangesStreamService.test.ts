@@ -248,6 +248,38 @@ describe('test/core/service/ChangesStreamService.test.ts', () => {
       assert.equal(changes.lastSince, '3');
       assert.equal(task.data.since, '3');
     });
+
+    it('should advance since by cnpmcore last_seq without creating a task for it', async () => {
+      // a registry without scopes syncs every package
+      const registry = await registryManagerService.createRegistry({
+        name: 'cnpm-without-scopes',
+        changeStream: 'https://r.cnpmjs.org/_changes',
+        host: 'https://r.cnpmjs.org',
+        userPrefix: 'cnpm:',
+        type: RegistryType.Cnpmcore,
+      });
+      app.mockHttpclient(/https:\/\/r\.cnpmjs\.org/, {
+        status: 200,
+        data: {
+          results: [{ seq: 2, id: 'last-seq-foo', changes: [] }],
+          last_seq: 10,
+        },
+      });
+      const packageSyncerService = await app.getEggObject(PackageSyncerService);
+      const createTask = packageSyncerService.createTask.bind(packageSyncerService);
+      const fullnames: string[] = [];
+      mock(PackageSyncerService.prototype, 'createTask', async (...args: Parameters<typeof createTask>) => {
+        fullnames.push(args[0]);
+        return await createTask(...args);
+      });
+      task.data = { ...task.data, registryId: registry.registryId };
+      const changes = await changesStreamService.executeSync('1', task);
+      assert.deepEqual(fullnames, ['last-seq-foo']);
+      assert.equal(changes.taskCount, 1);
+      assert.equal(changes.lastSince, '10');
+      assert.equal(task.data.since, '10');
+      assert.equal(task.data.last_package, 'last-seq-foo');
+    });
   });
 
   describe('retryStalePackages()', () => {
