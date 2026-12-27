@@ -1,8 +1,11 @@
+import { BlockList, isIP } from 'node:net';
+
 import dayjs from 'dayjs';
 import { AccessLevel, Inject, SingletonProto } from 'egg';
 import { ForbiddenError, UnauthorizedError } from 'egg/errors';
 import { isEmpty } from 'lodash-es';
 
+import { isIpv4MappedIpv6, parseCidr } from '../../../app/common/CidrUtil.ts';
 import { getScopeAndName } from '../../../app/common/PackageUtil.ts';
 import { sha512 } from '../../../app/common/UserUtil.ts';
 import type { Package as PackageModel } from '../../../app/repository/model/Package.ts';
@@ -69,6 +72,44 @@ export class TokenService extends AbstractService {
     }
 
     throw new ForbiddenError(`can't access package "${fullname}"`);
+  }
+
+  /**
+   * Return true when the token has no CIDR whitelist, or clientIp matches an entry.
+   * Entries may be bare addresses or CIDR prefixes (e.g. 10.0.0.0/8).
+   * Uses ctx.ip / client IP so egg proxy / X-Forwarded-For config applies upstream.
+   */
+  public checkCidrWhitelist(token: Token, clientIp: string): boolean {
+    const whitelist = token.cidrWhitelist || [];
+    if (whitelist.length === 0) {
+      return true;
+    }
+    if (!clientIp) {
+      return false;
+    }
+    const ipVersion = isIP(clientIp);
+    if (!ipVersion) {
+      return false;
+    }
+    // Keep families apart: BlockList maps IPv4 into IPv6 when checking, so a broad IPv6 rule
+    // (e.g. ::/0) would otherwise accept every IPv4 client. IPv4 and IPv4-mapped IPv6 clients
+    // (any notation) are matched against IPv4 entries only, native IPv6 clients against IPv6 entries.
+    const ipv4List = new BlockList();
+    const ipv6List = new BlockList();
+    for (const entry of whitelist) {
+      // ignore invalid entries stored before they were validated, instead of treating them as /0
+      const cidr = parseCidr(entry);
+      if (!cidr) continue;
+      const list = cidr.family === 'ipv6' ? ipv6List : ipv4List;
+      list.addSubnet(cidr.address, cidr.prefix, cidr.family);
+    }
+    if (ipVersion === 4) {
+      return ipv4List.check(clientIp, 'ipv4');
+    }
+    if (isIpv4MappedIpv6(clientIp)) {
+      return ipv4List.check(clientIp, 'ipv6');
+    }
+    return ipv6List.check(clientIp, 'ipv6');
   }
 
   async getUserAndToken(authorization: string) {
