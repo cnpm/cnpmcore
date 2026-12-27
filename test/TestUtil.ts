@@ -158,22 +158,21 @@ export class TestUtil {
   }
 
   static async truncateDatabase() {
-    const tables = await this.getTableNames();
-    if (database.type === DATABASE_TYPE.PostgreSQL) {
-      // PostgreSQL: must execute per-table TRUNCATE as separate queries so each gets
-      // its own implicit transaction. Batching into a single query() call causes all
-      // ACCESS EXCLUSIVE locks to be held simultaneously, deadlocking with ORM connections.
-      for (const table of tables) {
-        await this.query(`TRUNCATE TABLE ${table} CASCADE;`);
+    if (!this.truncateSql) {
+      const tables: string[] = await this.getTableNames();
+      // Use DELETE, not TRUNCATE. These tables hold a few rows, where DELETE takes about 1ms for all of them,
+      // while TRUNCATE recreates the table files under a server-wide lock: 100ms for one worker and more than
+      // 300ms with four, after every test.
+      if (database.type === DATABASE_TYPE.PostgreSQL) {
+        // One transaction per table, so that locks on several tables are never held at the same time,
+        // which could deadlock with ORM connections.
+        this.truncateSql = tables.map((table) => `BEGIN; DELETE FROM ${table}; COMMIT;`).join(' ');
+      } else if (database.type === DATABASE_TYPE.MySQL) {
+        const statements = tables.map((table) => `DELETE FROM ${table};`).join(' ');
+        this.truncateSql = `SET FOREIGN_KEY_CHECKS=0; ${statements} SET FOREIGN_KEY_CHECKS=1;`;
       }
-    } else if (database.type === DATABASE_TYPE.MySQL) {
-      // MySQL: batch all TRUNCATE statements into a single query to avoid per-table round-trip overhead
-      if (!this.truncateSql) {
-        const statements = tables.map((table: string) => `TRUNCATE TABLE ${table}`).join('; ');
-        this.truncateSql = `SET FOREIGN_KEY_CHECKS=0; ${statements}; SET FOREIGN_KEY_CHECKS=1;`;
-      }
-      await this.query(this.truncateSql);
     }
+    await this.query(this.truncateSql);
   }
 
   static get app() {

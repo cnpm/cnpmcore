@@ -50,13 +50,20 @@ psql $param --dbname=$db_name -c "\dt"
 # Default to the number of CPU cores
 cpu_cores=$(nproc 2>/dev/null || sysctl -n hw.ncpu 2>/dev/null || echo 4)
 max_workers=${CNPMCORE_TEST_WORKERS:-$cpu_cores}
-for i in $(seq 0 $max_workers); do
-  worker_db="${db_name}_${i}"
-  echo "😈 Reset worker database $worker_db"
-  dropdb $param $worker_db 2>/dev/null || true
-  createdb $param --echo --encoding=UTF8 $worker_db
-  for file in $sql_files; do
-    psql $param --set=ON_ERROR_STOP=1 --dbname=$worker_db --file=$file --quiet
-  done
+prepare_worker_database() {
+  echo "😈 Reset worker database $1"
+  dropdb $param --if-exists "$1"
+  createdb $param --echo --encoding=UTF8 "$1"
+  cat $sql_files | psql $param --set=ON_ERROR_STOP=1 --dbname="$1" --quiet
+}
+pids=()
+# VITEST_POOL_ID starts from 1
+for ((i = 1; i <= max_workers; i++)); do
+  prepare_worker_database "${db_name}_${i}" &
+  pids+=($!)
+done
+# wait for each one, so that a failure also fails this script
+for ((i = 0; i < max_workers; i++)); do
+  wait "${pids[i]}"
 done
 echo "🎉 prepare worker databases done"

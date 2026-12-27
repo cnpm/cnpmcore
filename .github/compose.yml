@@ -1,0 +1,84 @@
+# Services for the test jobs in workflows/nodejs.yml and workflows/release-image.yml. Start the ones that a job needs with:
+#   docker compose -f .github/compose.yml up --detach --wait mysql redis
+#
+# They start in parallel, while the job installs Node.js and the dependencies. The databases live in memory.
+# Health checks run every second and use TCP: while an image initializes its database, it runs a temporary
+# server that listens only on the Unix socket.
+name: cnpmcore_ci
+
+services:
+  mysql: &mysql
+    image: mysql:5.7
+    environment:
+      MYSQL_ALLOW_EMPTY_PASSWORD: 'yes'
+      MYSQL_DATABASE: ${MYSQL_DATABASE:-cnpmcore_unittest}
+      # Nothing here uses named time zones, and loading them takes 2 seconds.
+      MYSQL_INITDB_SKIP_TZINFO: 'yes'
+    ports:
+      - 3306:3306
+    tmpfs:
+      - /var/lib/mysql
+    healthcheck:
+      test: mysqladmin ping --host=127.0.0.1
+      interval: 1s
+      retries: 60
+
+  # The Docker image test runs on the latest MySQL.
+  mysql-latest:
+    <<: *mysql
+    image: mysql:9
+
+  postgres:
+    image: postgres:19
+    environment:
+      POSTGRES_PASSWORD: postgres
+    ports:
+      - 5432:5432
+    tmpfs:
+      - /var/lib/postgresql
+    healthcheck:
+      test: pg_isready --host=127.0.0.1 --username=postgres
+      interval: 1s
+      retries: 60
+
+  redis: &redis
+    image: redis:7
+    ports:
+      - 6379:6379
+    healthcheck:
+      test: redis-cli ping
+      interval: 1s
+      retries: 60
+
+  # The deployment and Docker image tests run on the latest Redis.
+  redis-latest:
+    <<: *redis
+    image: redis:8
+
+  elasticsearch:
+    image: docker.elastic.co/elasticsearch/elasticsearch:8.18.0
+    environment:
+      discovery.type: single-node
+      xpack.security.enabled: 'false'
+      xpack.ml.enabled: 'false'
+      ES_JAVA_OPTS: -Xms512m -Xmx512m
+    ports:
+      - 9200:9200
+    healthcheck:
+      test: curl --fail --silent 'http://127.0.0.1:9200/_cluster/health?wait_for_status=yellow&timeout=1s'
+      interval: 1s
+      retries: 120
+
+  # Self-contained S3-compatible backend, so the job does not depend on an
+  # external bucket (the previous remote endpoint started answering HTTP 530).
+  s3:
+    image: adobe/s3mock:5.2.3
+    environment:
+      # One bucket for each Vitest worker.
+      COM_ADOBE_TESTING_S3MOCK_STORE_INITIAL_BUCKETS: cnpmcore-unittest-1,cnpmcore-unittest-2,cnpmcore-unittest-3,cnpmcore-unittest-4
+    ports:
+      - 9090:9090
+    healthcheck:
+      test: wget --quiet --output-document=/dev/null http://127.0.0.1:9090/
+      interval: 1s
+      retries: 60

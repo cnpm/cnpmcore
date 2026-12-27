@@ -171,6 +171,9 @@ export default function startConfig(appInfo: EggAppConfig): DefaultConfig {
     assert.ok(ossConfig.accessKeySecret, 'require env CNPMCORE_NFS_OSS_SECRET');
     config.nfs.client = new OSSClient(ossConfig);
   } else if (nfsType === 's3') {
+    const bucket = env('CNPMCORE_NFS_S3_CLIENT_BUCKET', 'string', '');
+    // Per-worker bucket isolation for vitest parallel execution
+    const poolId = env('VITEST_POOL_ID', 'string');
     const s3Config = {
       region: env('CNPMCORE_NFS_S3_CLIENT_REGION', 'string', 'default'),
       endpoint: env('CNPMCORE_NFS_S3_CLIENT_ENDPOINT', 'string', ''),
@@ -178,7 +181,7 @@ export default function startConfig(appInfo: EggAppConfig): DefaultConfig {
         accessKeyId: env('CNPMCORE_NFS_S3_CLIENT_ID', 'string', ''),
         secretAccessKey: env('CNPMCORE_NFS_S3_CLIENT_SECRET', 'string', ''),
       },
-      bucket: env('CNPMCORE_NFS_S3_CLIENT_BUCKET', 'string', ''),
+      bucket: bucket && poolId ? `${bucket}-${poolId}` : bucket,
       forcePathStyle: env('CNPMCORE_NFS_S3_CLIENT_FORCE_PATH_STYLE', 'boolean', false),
       disableURL: env('CNPMCORE_NFS_S3_CLIENT_DISABLE_URL', 'boolean', false),
     };

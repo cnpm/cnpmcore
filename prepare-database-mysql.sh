@@ -42,13 +42,19 @@ mysql $param -e "USE $db_name; SHOW TABLES;"
 # Default to the number of CPU cores
 cpu_cores=$(nproc 2>/dev/null || sysctl -n hw.ncpu 2>/dev/null || echo 4)
 max_workers=${CNPMCORE_TEST_WORKERS:-$cpu_cores}
-for i in $(seq 0 $max_workers); do
-  worker_db="${db_name}_${i}"
-  echo "😈 Reset worker database $worker_db"
-  mysql $param -e "DROP DATABASE IF EXISTS $worker_db"
-  mysql $param -e "CREATE DATABASE $worker_db CHARACTER SET utf8"
-  for file in $sql_files; do
-    mysql $param $worker_db < "$file"
-  done
+prepare_worker_database() {
+  echo "😈 Reset worker database $1"
+  mysql $param -e "DROP DATABASE IF EXISTS $1; CREATE DATABASE $1 CHARACTER SET utf8"
+  cat $sql_files | mysql $param "$1"
+}
+pids=()
+# VITEST_POOL_ID starts from 1
+for ((i = 1; i <= max_workers; i++)); do
+  prepare_worker_database "${db_name}_${i}" &
+  pids+=($!)
+done
+# wait for each one, so that a failure also fails this script
+for ((i = 0; i < max_workers; i++)); do
+  wait "${pids[i]}"
 done
 echo "🎉 prepare worker databases done"
