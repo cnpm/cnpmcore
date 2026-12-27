@@ -132,14 +132,31 @@ jobs:
         if: success() && !cancelled() && github.event_name != 'pull_request'
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
 
+      # Rebuilding an older version must not move `latest` back.
+      - name: Check latest version
+        if: success() && !cancelled() && github.event_name != 'pull_request'
+        id: latest
+        env:
+          VERSION: ${{ inputs.version || github.ref_name }}
+        run: |
+          set -euo pipefail
+          current=$(npm view cnpmcore dist-tags.latest)
+          newest=$(printf '%s\n' "$current" "${VERSION#v}" | sort -V | tail -n 1)
+          if [ "$newest" = "${VERSION#v}" ]; then
+            echo "latest=auto" >> "$GITHUB_OUTPUT"
+          else
+            echo "latest=false" >> "$GITHUB_OUTPUT"
+          fi
+
       - name: Extract metadata (tags, labels) for Docker
         if: success() && !cancelled() && github.event_name != 'pull_request'
         id: meta
         uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6
         with:
           images: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}
-          # Use the released version or the tag that this runs from. Stable
-          # versions also move `latest`.
+          flavor: latest=${{ steps.latest.outputs.latest }}
+          # Use the released version or the tag that this runs from. With
+          # `latest=auto`, stable versions also move `latest`.
           tags: |
             type=semver,pattern={{raw}},value=${{ inputs.version && format('v{0}', inputs.version) }}
             type=ref,event=branch,enable=${{ !inputs.version }}

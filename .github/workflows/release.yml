@@ -43,7 +43,7 @@ jobs:
             echo "changed=false" >> "$GITHUB_OUTPUT"
             exit 0
           fi
-          if ! grep -qF "## $version (" CHANGELOG.md; then
+          if ! grep -q "^## $version (" CHANGELOG.md; then
             echo "::error file=CHANGELOG.md::No entry for $version. Use the Prepare Release workflow to bump the version."
             exit 1
           fi
@@ -111,12 +111,19 @@ jobs:
       - name: Publish
         run: |
           set -euo pipefail
+          tarball="./cnpmcore-$VERSION.tgz"
+          # npm may have accepted this tarball in an earlier attempt.
+          integrity="sha512-$(openssl dgst -sha512 -binary "$tarball" | base64 -w0)"
+          if [ "$(npm view "cnpmcore@$VERSION" dist.integrity)" = "$integrity" ]; then
+            echo "cnpmcore@$VERSION is already published."
+            exit 0
+          fi
           # Without --tag, npm refuses a version lower than the current latest.
           args=()
           if [[ "$VERSION" == *-* ]]; then
             args+=(--tag next)
           fi
-          npm publish "./cnpmcore-$VERSION.tgz" "${args[@]}"
+          npm publish "$tarball" "${args[@]}"
 
       - name: Sync to npmmirror
         continue-on-error: true

@@ -141,7 +141,7 @@ registry 指向本地 snapshot 服务，完整跑发布、查看、安装、dist
 发布中途失败时，在该次运行中选择 **Re-run failed jobs**。如果必须先改代码或 workflow：
 
 - npm 包还没发布：合并修复后，在 master 上手动运行 Release。
-- npm 包已经发布：GitHub Release 用 `gh release create vX.Y.Z --target <发版提交>` 手动补上，Docker 镜像随下一个版本发布。
+- npm 包已经发布：把 changelog 中该版本的内容存成文件，用 `gh release create vX.Y.Z --target <发版提交> --notes-file <文件>` 手动补上 GitHub Release（预发布版本加 `--prerelease`）。Docker 镜像随下一个版本发布。
 
 拒绝审批后，不要再批准这个版本，用 Prepare Release 准备一个新版本。
 
