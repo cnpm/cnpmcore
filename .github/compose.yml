@@ -1,9 +1,8 @@
-# Services for the test jobs in workflows/nodejs.yml and workflows/release-image.yml. Start the ones that a job needs with:
-#   docker compose -f .github/compose.yml up --detach --wait mysql redis
+# Services for the test jobs in workflows/nodejs.yml and workflows/release-image.yml. start-services.sh starts
+# the ones that a job needs, in parallel, while the job installs Node.js and the dependencies.
 #
-# They start in parallel, while the job installs Node.js and the dependencies. The databases live in memory.
-# Health checks run every second and use TCP: while an image initializes its database, it runs a temporary
-# server that listens only on the Unix socket.
+# The databases live in memory. Health checks run every second and use TCP: while an image initializes its
+# database, it runs a temporary server that listens only on the Unix socket.
 name: cnpmcore_ci
 
 services:

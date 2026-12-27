@@ -121,7 +121,7 @@ jobs:
         background: true
         timeout-minutes: 3
         run: |
-          docker compose -f .github/compose.yml up --detach --wait mysql redis-latest elasticsearch
+          bash .github/start-services.sh mysql redis-latest elasticsearch
           bash ./prepare-database-mysql.sh
         env:
           MYSQL_DATABASE: cnpmcore
@@ -409,7 +409,7 @@ jobs:
         background: true
         timeout-minutes: 3
         run: |
-          docker compose -f .github/compose.yml up --detach --wait postgres redis
+          bash .github/start-services.sh postgres redis
           bash ./prepare-database-postgresql.sh
         env:
           POSTGRES_HOST: localhost
@@ -434,9 +434,9 @@ jobs:
       - name: Wait for services
         wait: services
 
-      # The database is ready; run coverage without the precov lifecycle hook.
+      # The database is ready, so skip the lifecycle hooks of `npm test`. One Node.js version is enough for coverage.
       - name: Continuous Integration
-        run: ./node_modules/.bin/egg-bin cov --exclude "**/test/**"
+        run: ./node_modules/.bin/egg-bin ${{ matrix.node-version == 24 && 'cov --exclude "**/test/**"' || 'test' }}
         env:
           EGG_FILE_PARALLELISM: true
           CNPMCORE_DATABASE_TYPE: PostgreSQL
@@ -459,6 +459,7 @@ jobs:
           fi
 
       - name: Code Coverage
+        if: matrix.node-version == 24
         uses: codecov/codecov-action@84b928902c8a96b3233d9019a0c1384c2a593d32 # v7
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
@@ -488,7 +489,7 @@ jobs:
         background: true
         timeout-minutes: 3
         run: |
-          docker compose -f .github/compose.yml up --detach --wait mysql redis
+          bash .github/start-services.sh mysql redis
           bash ./prepare-database-mysql.sh
 
       - name: Use Node.js ${{ matrix.node-version }}
@@ -508,9 +509,9 @@ jobs:
       - name: Wait for services
         wait: services
 
-      # The database is ready; run coverage without the precov lifecycle hook.
+      # The database is ready, so skip the lifecycle hooks of `npm test`. One Node.js version is enough for coverage.
       - name: Continuous Integration
-        run: ./node_modules/.bin/egg-bin cov --exclude "**/test/**"
+        run: ./node_modules/.bin/egg-bin ${{ matrix.node-version == 24 && 'cov --exclude "**/test/**"' || 'test' }}
         env:
           EGG_FILE_PARALLELISM: true
           CNPMCORE_CONFIG_ENABLE_JSON_BUILDER: ${{ matrix.enableJSONBuilder }}
@@ -518,6 +519,7 @@ jobs:
       - *check-fixtures
 
       - name: Code Coverage
+        if: matrix.node-version == 24
         uses: codecov/codecov-action@84b928902c8a96b3233d9019a0c1384c2a593d32 # v7
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
@@ -546,7 +548,7 @@ jobs:
         background: true
         timeout-minutes: 3
         run: |
-          docker compose -f .github/compose.yml up --detach --wait mysql redis s3
+          bash .github/start-services.sh mysql redis s3
           bash ./prepare-database-mysql.sh
 
       - name: Use Node.js ${{ matrix.node-version }}
@@ -566,9 +568,9 @@ jobs:
       - name: Wait for services
         wait: services
 
-      # The database is ready; run coverage without the precov lifecycle hook.
+      # The database is ready, so skip the lifecycle hooks of `npm test`. One Node.js version is enough for coverage.
       - name: Continuous Integration
-        run: ./node_modules/.bin/egg-bin cov --exclude "**/test/**"
+        run: ./node_modules/.bin/egg-bin ${{ matrix.node-version == 24 && 'cov --exclude "**/test/**"' || 'test' }}
         env:
           EGG_FILE_PARALLELISM: true
           CNPMCORE_NFS_TYPE: s3
@@ -584,6 +586,7 @@ jobs:
       - *check-fixtures
 
       - name: Code Coverage
+        if: matrix.node-version == 24
         uses: codecov/codecov-action@84b928902c8a96b3233d9019a0c1384c2a593d32 # v7
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
