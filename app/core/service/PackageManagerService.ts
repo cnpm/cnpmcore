@@ -890,7 +890,6 @@ export class PackageManagerService extends AbstractService {
       await this._mergeManifestDist(pkgVersion.abbreviatedDist, {
         deprecated: message,
       });
-      await this.packageRepository.savePackageVersion(pkgVersion);
       updateVersions.push(version);
     }
     await this.refreshPackageChangeVersionsToDists(pkg, updateVersions);
@@ -902,7 +901,6 @@ export class PackageManagerService extends AbstractService {
   public async savePackageVersionManifest(pkgVersion: PackageVersion, mergeManifest: object, mergeAbbreviated: object) {
     await this._mergeManifestDist(pkgVersion.manifestDist, mergeManifest);
     await this._mergeManifestDist(pkgVersion.abbreviatedDist, mergeAbbreviated);
-    await this.packageRepository.savePackageVersion(pkgVersion);
   }
 
   public async savePackageVersionManifestWithBuilder(
@@ -910,28 +908,17 @@ export class PackageManagerService extends AbstractService {
     manifestBuilder: JSONBuilder,
     abbreviatedBuilder?: JSONBuilder,
   ) {
-    const manifestBytes = manifestBuilder.build();
-    const manifestIntegrity = await calculateIntegrity(manifestBytes);
-    pkgVersion.manifestDist.size = manifestBytes.length;
-    pkgVersion.manifestDist.shasum = manifestIntegrity.shasum;
-    pkgVersion.manifestDist.integrity = manifestIntegrity.integrity;
-    await this.distRepository.saveDist(pkgVersion.manifestDist, manifestBytes);
+    await this._updateDist(pkgVersion.manifestDist, manifestBuilder.build());
     if (abbreviatedBuilder) {
-      const abbreviatedBytes = abbreviatedBuilder.build();
-      const abbreviatedIntegrity = await calculateIntegrity(abbreviatedBytes);
-      pkgVersion.abbreviatedDist.size = abbreviatedBytes.length;
-      pkgVersion.abbreviatedDist.shasum = abbreviatedIntegrity.shasum;
-      pkgVersion.abbreviatedDist.integrity = abbreviatedIntegrity.integrity;
-      await this.distRepository.saveDist(pkgVersion.abbreviatedDist, abbreviatedBytes);
+      await this._updateDist(pkgVersion.abbreviatedDist, abbreviatedBuilder.build());
     }
-    await this.packageRepository.savePackageVersion(pkgVersion);
   }
 
   /**
    * save package version readme
    */
   public async savePackageVersionReadme(pkgVersion: PackageVersion, readmeFile: string) {
-    await this.distRepository.saveDist(pkgVersion.readmeDist, readmeFile);
+    await this._updateDist(pkgVersion.readmeDist, readmeFile);
     this.logger.info(
       '[PackageManagerService.savePackageVersionReadme] save packageVersionId:%s readme:%s to dist:%s',
       pkgVersion.packageVersionId,
@@ -1582,13 +1569,21 @@ export class PackageManagerService extends AbstractService {
     if (mergeData && manifest) {
       Object.assign(manifest, mergeData);
     }
-    const manifestBytes = Buffer.from(JSON.stringify(manifest));
-    const manifestIntegrity = await calculateIntegrity(manifestBytes);
-    manifestDist.size = manifestBytes.length;
-    manifestDist.shasum = manifestIntegrity.shasum;
-    manifestDist.integrity = manifestIntegrity.integrity;
-    await this.distRepository.saveDist(manifestDist, manifestBytes);
-    // FIXME: should store new size, shasum and integrity to database
+    await this._updateDist(manifestDist, Buffer.from(JSON.stringify(manifest)));
+  }
+
+  /**
+   * Replace the content of a stored dist, and keep its size, shasum and integrity in the database in sync.
+   * A string content is the path of a local file.
+   */
+  private async _updateDist(dist: Dist, content: Uint8Array | string) {
+    const { shasum, integrity } = await calculateIntegrity(content);
+    const size = typeof content === 'string' ? (await stat(content)).size : content.length;
+    await this.distRepository.saveDist(dist, content);
+    dist.size = size;
+    dist.shasum = shasum;
+    dist.integrity = integrity;
+    await this.packageRepository.updateDist(dist);
   }
 
   private async _updatePackageManifestsToDists(
