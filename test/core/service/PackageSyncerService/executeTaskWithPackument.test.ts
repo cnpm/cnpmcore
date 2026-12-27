@@ -1,4 +1,6 @@
 import assert from 'node:assert/strict';
+import { writeFile } from 'node:fs/promises';
+import type { Readable } from 'node:stream';
 import { setTimeout } from 'node:timers/promises';
 
 import { app, mock } from '@eggjs/mock/bootstrap';
@@ -184,53 +186,210 @@ describe('test/core/service/PackageSyncerService/executeTaskWithPackument.test.t
       assert.deepEqual(full, { state: TaskState.Success, versions: ['0.0.0', '0.0.1', '0.0.2'] });
     });
 
-    it('should keep local versions and tags when the upstream only has the selected version', async () => {
-      const manifest = JSON.parse(
-        (await TestUtil.readFixturesFile('registry.npmjs.org/cnpmcore-test-sync-deprecated.json')).toString(),
-      );
-      const name = manifest.name;
-      const first = manifest.versions['0.0.0'];
-      const tarball = await TestUtil.readFixturesFile('registry.npmjs.org/foobar/-/foobar-1.0.0.tgz');
-      const upstream = 'https://r.cnpmjs.org';
-      const mockUpstream = (method: 'GET' | 'PUT', path: string, data: object | string | Buffer) =>
-        app.mockHttpclient(`${upstream}${path}`, method, { data, persist: false });
-      const sync = async (distTags: Record<string, string>, newVersions: string[], specificVersions?: string[]) => {
-        const versions = [...new Set(Object.values(distTags))];
-        manifest['dist-tags'] = distTags;
-        manifest.versions = Object.fromEntries(
-          versions.map((version) => [
-            version,
-            { ...first, version, dist: { ...first.dist, tarball: `${upstream}/${name}/-/${version}.tgz` } },
-          ]),
-        );
-        mockUpstream('GET', `/${name}`, JSON.stringify(manifest));
-        for (const version of newVersions) mockUpstream('GET', `/${name}/-/${version}.tgz`, tarball);
+    describe('versions missing on the source when selected versions are synced', () => {
+      const name = 'cnpmcore-test-sync-deprecated';
+      const source = 'https://r.cnpmjs.org';
+      const history = { latest: '1.0.0', next: '1.1.0-beta.0' };
+      let template: Record<string, any>;
+      let tarball: Buffer;
+
+      beforeEach(async () => {
+        template = JSON.parse((await TestUtil.readFixturesFile(`registry.npmjs.org/${name}.json`)).toString());
+        tarball = await TestUtil.readFixturesFile('registry.npmjs.org/foobar/-/foobar-1.0.0.tgz');
+        mock(app.config.cnpmcore, 'sourceRegistry', source);
+        mock(app.config.cnpmcore, 'sourceRegistryIsCNpm', true);
+      });
+
+      const reply = (
+        options: { path: string; method?: string; body?: string },
+        status: number,
+        data: object | Buffer,
+      ) =>
+        app
+          .mockAgent()
+          .get(source)
+          .intercept({ method: 'GET', ...options, path: (path) => new URL(path, source).pathname === options.path })
+          .reply(status, data);
+
+      const replySelectedSync = (version: string) => {
+        const body = JSON.stringify({ skipDependencies: true, specificVersions: JSON.stringify([version]) });
+        reply({ method: 'PUT', path: `/-/package/${name}/syncs`, body }, 201, { ok: true, id: 'selected' });
+        reply({ path: `/${name}/sync/log/selected` }, 200, { ok: true, syncDone: true });
+      };
+      // the selected task found that the source lacks local versions
+      const replyFullSyncOfTheRest = () => {
+        const body = JSON.stringify({ skipDependencies: true });
+        reply({ method: 'PUT', path: `/-/package/${name}/syncs`, body }, 201, { ok: true, id: 'rest' });
+      };
+      const replyFullSync = () => {
+        reply({ method: 'PUT', path: `/${name}/sync` }, 201, { ok: true, logId: 'full' });
+        reply({ path: `/${name}/sync/log/full` }, 200, { ok: true, syncDone: true });
+      };
+
+      // sync from a source that has the versions of these tags, or that answers with 404
+      async function sync(distTags: Record<string, string> | 404, newVersions: string[], specificVersions?: string[]) {
+        if (distTags === 404) {
+          reply({ path: `/${name}` }, 404, { error: 'not_found' });
+        } else {
+          const versions = Object.values(distTags).map((version) => {
+            const dist = { ...template.versions['0.0.0'].dist, tarball: `${source}/${name}/-/${version}.tgz` };
+            return [version, { ...template.versions['0.0.0'], version, dist }];
+          });
+          reply({ path: `/${name}` }, 200, {
+            ...template,
+            'dist-tags': distTags,
+            versions: Object.fromEntries(versions),
+          });
+        }
+        for (const version of newVersions) reply({ path: `/${name}/-/${version}.tgz` }, 200, tarball);
         await packageSyncerService.createTask(name, { specificVersions });
         const task = await packageSyncerService.findExecuteTask();
         assert.ok(task);
         await packageSyncerService.executeTask(task);
         await app.backgroundTasksFinished();
+        // all expected requests were sent
         app.mockAgent().assertNoPendingInterceptors();
         const { data } = await packageManagerService.listPackageFullManifests('', name);
-        return { versions: Object.keys(data?.versions ?? {}).sort(), distTags: { ...data?.['dist-tags'] } };
-      };
-      mock(app.config.cnpmcore, 'sourceRegistry', upstream);
-      mock(app.config.cnpmcore, 'sourceRegistryIsCNpm', true);
-      await sync({ latest: '1.0.0', next: '1.1.0-beta.0' }, ['1.0.0', '1.1.0-beta.0']);
+        return {
+          specificVersions: (task.data as { specificVersions?: string[] }).specificVersions,
+          log: await TestUtil.readStreamToLog((await packageSyncerService.findTaskLog(task)) as Readable),
+          stored: (await packageVersionRepository.findAllVersions('', name)).sort(),
+          visible: Object.keys(data?.versions ?? {}).sort(),
+          distTags: { ...data?.['dist-tags'] },
+        };
+      }
 
-      // the upstream is replaced by a new one that has not synced this package before
-      mock(app.config.cnpmcore, 'syncUpstreamFirst', true);
-      mockUpstream('PUT', `/-/package/${name}/syncs`, { ok: true, id: 'selected' });
-      mockUpstream('GET', `/${name}/sync/log/selected?offset=0`, { ok: true, syncDone: true });
-      assert.deepEqual(await sync({ latest: '2.0.0' }, ['2.0.0'], ['2.0.0']), {
-        versions: ['1.0.0', '1.1.0-beta.0', '2.0.0'],
-        distTags: { latest: '2.0.0', next: '1.1.0-beta.0' },
+      for (const packument of [true, false]) {
+        describe(`syncUpstreamFirst = true, syncPackageWithPackument = ${packument}`, () => {
+          const assertKept = (result: Awaited<ReturnType<typeof sync>>, added: string[], latest: string) => {
+            assert.deepEqual(result.stored, ['1.0.0', '1.1.0-beta.0', ...added]);
+            assert.deepEqual(result.visible, result.stored);
+            assert.deepEqual(result.distTags, { ...history, latest });
+          };
+
+          beforeEach(async () => {
+            mock(app.config.cnpmcore.experimental, 'syncPackageWithPackument', packument);
+            await sync(history, Object.values(history));
+            // from here on the source is new and only has what it was asked for
+            mock(app.config.cnpmcore, 'syncUpstreamFirst', true);
+          });
+
+          it('should keep versions and tags', async () => {
+            replySelectedSync('2.0.0');
+            replyFullSyncOfTheRest();
+            assertKept(await sync({ latest: '2.0.0' }, ['2.0.0'], ['2.0.0']), ['2.0.0'], '2.0.0');
+
+            // the queue is too long to ask the source first
+            mock(app.config.cnpmcore, 'taskQueueHighWaterSize', 0);
+            const busy = await sync({ latest: '2.0.0' }, [], ['2.0.0']);
+            assertKept(busy, ['2.0.0'], '2.0.0');
+            assert.match(busy.log, /syncUpstream: false/);
+            assert.doesNotMatch(busy.log, /request a full sync there/);
+
+            // nothing to ask for when the source has all local versions
+            mock(app.config.cnpmcore, 'taskQueueHighWaterSize', 100);
+            replySelectedSync('2.0.0');
+            const complete = await sync({ ...history, latest: '2.0.0', old: '1.0.0' }, [], ['2.0.0']);
+            assert.doesNotMatch(complete.log, /request a full sync there/);
+
+            // a full sync removes what is missing
+            replyFullSync();
+            const full = await sync({ latest: '2.0.0' }, []);
+            assert.deepEqual(full.stored, ['2.0.0']);
+            assert.deepEqual(full.visible, ['2.0.0']);
+            assert.deepEqual(full.distTags, { latest: '2.0.0' });
+          });
+
+          it('should keep a tag when the source moved it back to the only version it has', async () => {
+            replySelectedSync('0.9.0');
+            replyFullSyncOfTheRest();
+            const { stored, distTags } = await sync({ latest: '0.9.0' }, ['0.9.0'], ['0.9.0']);
+            assert.deepEqual(stored, ['0.9.0', '1.0.0', '1.1.0-beta.0']);
+            assert.deepEqual(distTags, history);
+
+            // the source has the current version as well, so this is a change of its tag
+            replySelectedSync('0.9.0');
+            const moved = await sync({ ...history, latest: '0.9.0', old: '1.0.0' }, [], ['0.9.0']);
+            assert.equal(moved.distTags.latest, '0.9.0');
+          });
+
+          it('should ask for the other versions when the selected one is not available', async () => {
+            mock(app.config.cnpmcore, 'strictSyncSpecivicVersion', true);
+            replySelectedSync('9.9.9');
+            replyFullSyncOfTheRest();
+            const result = await sync({ latest: '2.0.0' }, [], ['9.9.9']);
+            assert.match(result.log, /There is no available specific versions/);
+            assertKept(result, [], '1.0.0');
+          });
+
+          it('should keep the package when the source answers with 404', async () => {
+            replySelectedSync('2.0.0');
+            replyFullSyncOfTheRest();
+            const selected = await sync(404, [], ['2.0.0']);
+            assert.match(selected.log, /Package not found, status 404/);
+            assertKept(selected, [], '1.0.0');
+
+            mock(app.config.cnpmcore, 'taskQueueHighWaterSize', 0);
+            const busy = await sync(404, [], ['2.0.0']);
+            assertKept(busy, [], '1.0.0');
+            assert.doesNotMatch(busy.log, /request a full sync there/);
+
+            mock(app.config.cnpmcore, 'taskQueueHighWaterSize', 100);
+            replyFullSync();
+            assert.deepEqual((await sync(404, [])).stored, []);
+          });
+
+          it('should go on when the source does not accept sync tasks', async () => {
+            mock.error(NPMRegistry.prototype, 'createSyncTaskWithToken', 'mock error');
+            const result = await sync({ latest: '2.0.0' }, ['2.0.0'], ['2.0.0']);
+            assertKept(result, ['2.0.0'], '2.0.0');
+            assert.match(result.log, /❌ Local versions of .* request a full sync there, error: .*mock error/);
+          });
+        });
+      }
+
+      it('should remove a hidden version that the source has withdrawn', async () => {
+        await sync({ latest: '1.0.0' }, ['1.0.0']);
+        mock(app.config.cnpmcore, 'enableBlockPackageVersion', true);
+        mock(app.config.cnpmcore, 'enableDependencyIsolation', true);
+        mock(app.config.cnpmcore, 'dependencyIsolationDuration', 3_600_000);
+        const isolated = await sync({ latest: '1.0.0', next: '2.0.0' }, ['2.0.0'], ['2.0.0']);
+        assert.deepEqual(isolated.stored, ['1.0.0', '2.0.0']);
+        assert.deepEqual(isolated.visible, ['1.0.0']);
+
+        const withdrawn = await sync({ latest: '1.0.0' }, [], ['1.0.0']);
+        assert.deepEqual(withdrawn.stored, ['1.0.0']);
+        assert.deepEqual(withdrawn.visible, ['1.0.0']);
+
+        // its tag does not come back when the isolation ends
+        const pkg = await packageRepository.findPackage('', name);
+        await packageManagerService.releaseBufferedVersions(pkg!.packageId, ['2.0.0']);
+        mock(app.config.cnpmcore, 'enableDependencyIsolation', false);
+        const released = await sync({ latest: '1.1.0', old: '1.0.0' }, ['1.1.0'], ['1.1.0']);
+        assert.deepEqual(released.distTags, { latest: '1.1.0', old: '1.0.0' });
       });
 
-      // a full sync asks the upstream for all versions, so it can remove what is missing there
-      mockUpstream('PUT', `/${name}/sync?sync_upstream=true&nodeps=true`, { ok: true, logId: 'full' });
-      mockUpstream('GET', `/${name}/sync/log/full?offset=0`, { ok: true, syncDone: true });
-      assert.deepEqual(await sync({ latest: '2.0.0' }, []), { versions: ['2.0.0'], distTags: { latest: '2.0.0' } });
+      it('should not select an undefined version when the source has no latest tag', async () => {
+        const { stored, specificVersions } = await sync({ next: '1.0.0' }, ['1.0.0'], ['1.0.0']);
+        assert.deepEqual(stored, ['1.0.0']);
+        assert.deepEqual(specificVersions, ['1.0.0']);
+      });
+
+      it('should not remove a version that was stored while the task was running', async () => {
+        await sync({ latest: '1.0.0' }, ['1.0.0']);
+        const publish = packageManagerService.publish.bind(packageManagerService);
+        mock(packageManagerService, 'publish', async (...args: Parameters<typeof publish>) => {
+          if (args[0].version === '1.1.0') {
+            // the publish command removes its file, so give each version its own one
+            const localFile = `${args[0].dist.localFile}.other`;
+            await writeFile(localFile, tarball);
+            await publish({ ...args[0], version: '1.2.0', dist: { localFile } }, args[1]);
+          }
+          return await publish(...args);
+        });
+        const { stored } = await sync({ latest: '1.1.0', old: '1.0.0' }, ['1.1.0'], ['1.1.0']);
+        assert.deepEqual(stored, ['1.0.0', '1.1.0', '1.2.0']);
+      });
     });
 
     it('should auto sync _npmUser property when it different', async () => {

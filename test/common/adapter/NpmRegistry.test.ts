@@ -46,6 +46,21 @@ describe('test/common/adapter/CacheAdapter.test.ts', () => {
       app.mockAgent().assertNoPendingInterceptors();
     });
 
+    it('should send the token when it asks for all versions', async () => {
+      app
+        .mockAgent()
+        .get('https://registry.npmjs.org')
+        .intercept({
+          method: 'PUT',
+          path: '/-/package/example/syncs',
+          body: JSON.stringify({ skipDependencies: true }),
+          headers: { authorization: 'Bearer test-upstream-token' },
+        })
+        .reply(201, { ok: true, id: 'full-task' });
+      const result = await npmRegistry.createSyncTaskWithToken('example', { remoteAuthToken: 'test-upstream-token' });
+      assert.equal(result.data.logId, 'full-task');
+    });
+
     it('should return the status when the upstream answers without a body', async () => {
       app
         .mockAgent()
