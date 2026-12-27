@@ -14,6 +14,32 @@ export interface CnpmcoreConfig {
    */
   hooksLimit: number;
   /**
+   * allow webhook endpoints on private/internal networks (loopback, private, link-local and
+   * other special-use addresses, `localhost`, `*.local`, `*.internal`, cloud metadata hostnames).
+   * Only enable this when every user allowed to create hooks is trusted (e.g. an intranet registry).
+   * Non-http(s) endpoints are always rejected and redirects are never followed.
+   * With the checks on, webhooks are delivered over a direct connection and an outbound proxy
+   * set through `config.httpclient` is not used. If hooks must go through a proxy, enable this
+   * (or list the hosts in `hookAllowedHosts`) and block internal addresses at the proxy.
+   * Default is `false`
+   */
+  hookAllowPrivateNetwork: boolean;
+  /**
+   * webhook hostnames that skip the private network checks, e.g. `['ci.corp.example.com', '.hooks.corp']`.
+   * `example.com` matches only that host; `.example.com` or `*.example.com` matches its subdomains.
+   * Default is `[]`
+   */
+  hookAllowedHosts: string[];
+  /**
+   * private/internal IP ranges that webhook endpoints may target, e.g. `['10.10.0.0/16', 'fd00:1::/32']`.
+   * Applies to literal IP endpoints and to addresses resolved at delivery time.
+   * Hostnames such as `localhost` or `*.internal` still need `hookAllowedHosts`.
+   * A malformed entry stops a standalone deployment from starting. When cnpmcore modules are
+   * loaded by another app, it makes hook requests and deliveries fail instead.
+   * Default is `[]`
+   */
+  hookAllowedCIDRs: string[];
+  /**
    * upstream registry url
    */
   sourceRegistry: string;
