@@ -71,10 +71,10 @@ export class TeamService extends AbstractService {
     await this.notifyPackagesUnbound(packageIds);
   }
 
-  // Packages that lost their last team binding are public again. Their earlier events were
-  // omitted from the public _changes feed, so emit a fresh change to let consumers discover them.
+  // Packages that lost their last team binding are public again. enablePrivateChangesFilter omitted
+  // their earlier changes from /_changes, so emit a fresh change to let consumers discover them.
   async notifyPackagesUnbound(packageIds: string[]): Promise<void> {
-    if (packageIds.length === 0) return;
+    if (!this.config.cnpmcore.enablePrivateChangesFilter || packageIds.length === 0) return;
     const stillBound = await this.teamRepository.listTeamBoundPackageIds(packageIds);
     const unboundIds = packageIds.filter((packageId) => !stillBound.has(packageId));
     const pkgs = await this.packageRepository.findPackagesByPackageIds(unboundIds);

@@ -389,6 +389,22 @@ npm access grant read-only @mycompany:frontend @mycompany/secret-lib \
 - 无 team 绑定的包保持原有 CDN 缓存策略不变，与 scope 无关
 - 给包首次绑定 team 时，CDN 上已有的缓存不会自动清除，需要手动刷新这个包的 CDN 缓存，或者等待缓存过期
 
+### `_changes` 里的私有包
+
+`GET /_changes` 默认返回所有包的变更，包括绑定了 team 的包，所以匿名用户也能看到这些包的包名和版本号。开启下面的配置后，只有能读取这个包的 token 才能看到它的变更：
+
+```bash
+CNPMCORE_CONFIG_ENABLE_PRIVATE_CHANGES_FILTER=true
+```
+
+如果有下游 cnpmcore 从这里同步，请先处理下游再开启：
+
+- 先升级下游。旧版本读取 `_changes` 时不带 token，会收不到私有包的变更。旧版本也不识别响应里的 `last_seq`，遇到连续超过 10000 条被隐藏的变更时会停在原地。
+- 下游要同步私有包时，给对应的 registry 设置 `authToken`，token 的用户要在被授权的 team 里。`changeStream` 和 `host` 的协议、域名和端口必须一致，否则下游不会发送 token。
+- token 后来才获得某个包的权限时，之前被隐藏的变更不会补发，需要在下游手动同步一次这个包。
+
+包解绑最后一个 team 后会重新公开，这时会产生一条新的变更，下游可以据此发现它。包在绑定 team 之前已经被下游同步的内容不会被撤回。
+
 ## API 接口列表
 
 ### npm CLI 兼容

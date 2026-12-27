@@ -1,10 +1,9 @@
 import { Type } from '@eggjs/typebox-validate/typebox';
 import { HTTPContext, Context, HTTPController, HTTPMethod, HTTPMethodEnum, HTTPQuery, Inject } from 'egg';
 
-import { getFullname, getScopeAndName } from '../../common/PackageUtil.ts';
+import { PRIVATE_CACHE_CONTROL } from '../../common/constants.ts';
 import type { Change } from '../../core/entity/Change.ts';
 import type { ChangeRepository } from '../../repository/ChangeRepository.ts';
-import type { TeamRepository } from '../../repository/TeamRepository.ts';
 import { AbstractController } from './AbstractController.ts';
 
 const ChangeRule = Type.Object({
@@ -19,9 +18,6 @@ export class ChangesStreamController extends AbstractController {
   @Inject()
   private changeRepository: ChangeRepository;
 
-  @Inject()
-  private teamRepository: TeamRepository;
-
   // https://github.com/cnpm/cnpmcore/issues/70
   @HTTPMethod({
     // /_changes?since=${since}
@@ -32,27 +28,27 @@ export class ChangesStreamController extends AbstractController {
     const params = { since: since ? Number(since) : 0 };
     ctx.tValidate(ChangeRule, params);
     const limit = ChangesStreamController.PAGE_SIZE;
-    // Public feed must not reveal team-private packages (same binding used by checkReadAccess);
-    // their events are omitted. Keep scanning past omitted events to fill the page, within a
-    // bounded number of rows. `last_seq` is the last scanned seq (CouchDB style), so consumers
-    // can resume past a run of omitted events even when no public event was returned.
+    if (!this.config.cnpmcore.enablePrivateChangesFilter) {
+      const changes = await this.changeRepository.query(params.since, limit);
+      return { results: changes.map((change) => this.formatChange(change)) };
+    }
+
+    // Omit the changes of packages the caller can't read. Keep scanning past them to fill the page, within a
+    // bounded number of rows. `last_seq` is the last scanned seq (CouchDB style), so consumers can resume past
+    // a run of omitted changes even when no change was returned.
     const maxScan = limit * ChangesStreamController.MAX_SCAN_PAGES;
-    const results: { seq: Change['id']; type: string; id: string; changes: unknown[] }[] = [];
+    const results: ReturnType<typeof this.formatChange>[] = [];
+    const readable = new Map<string, boolean>();
     let cursor = params.since;
     let scanned = 0;
     let lastSeq: Change['id'] | undefined;
     while (results.length < limit && scanned < maxScan) {
       const changes = await this.changeRepository.query(cursor, limit);
-      const teamBound = await this.#findTeamBoundFullnames(changes.map((change) => change.targetName));
+      await this.checkReadable(ctx, changes, readable);
       for (const change of changes) {
         lastSeq = change.id;
-        if (teamBound.has(change.targetName)) continue;
-        results.push({
-          seq: change.id,
-          type: change.type,
-          id: change.targetName,
-          changes: [change.data],
-        });
+        if (!readable.get(change.targetName)) continue;
+        results.push(this.formatChange(change));
         if (results.length >= limit) break;
       }
       scanned += changes.length;
@@ -63,34 +59,29 @@ export class ChangesStreamController extends AbstractController {
     return { results, last_seq: lastSeq };
   }
 
-  // Returns the subset of fullnames that are team-bound (private) packages
-  async #findTeamBoundFullnames(fullnames: string[]): Promise<Set<string>> {
-    const allowScopes = this.config.cnpmcore.allowScopes;
-    const namesByScope = new Map<string, Set<string>>();
-    for (const fullname of new Set(fullnames)) {
-      const [scope, name] = getScopeAndName(fullname);
-      // only allowScopes packages can be team-private (see UserRoleManager.checkReadAccess)
-      if (!scope || !allowScopes.includes(scope)) continue;
-      let names = namesByScope.get(scope);
-      if (!names) {
-        names = new Set();
-        namesByScope.set(scope, names);
-      }
-      names.add(name);
+  private formatChange(change: Change) {
+    return {
+      seq: change.id,
+      type: change.type,
+      id: change.targetName,
+      changes: [change.data],
+    };
+  }
+
+  // Adds the packages of the changes to `readable`, which keeps the answers of the previous pages
+  private async checkReadable(ctx: Context, changes: Change[], readable: Map<string, boolean>) {
+    const fullnames = new Set(changes.map((change) => change.targetName).filter((name) => !readable.has(name)));
+    const pkgs = await this.packageRepository.listPackageIdsByFullnames([...fullnames]);
+    const { readable: readablePkgs, hasTeamBound } = await this.userRoleManager.filterReadablePackages(ctx, pkgs);
+    if (hasTeamBound) {
+      ctx.set('cache-control', PRIVATE_CACHE_CONTROL);
     }
-    const fullnameByPackageId = new Map<string, string>();
-    for (const [scope, names] of namesByScope) {
-      const packageIds = await this.packageRepository.findPackageIdsByNames(scope, [...names]);
-      for (const [name, packageId] of packageIds) {
-        fullnameByPackageId.set(packageId, getFullname(scope, name));
-      }
+    const unreadable = new Set(pkgs.map((pkg) => pkg.fullname));
+    for (const pkg of readablePkgs) {
+      unreadable.delete(pkg.fullname);
     }
-    const boundIds = await this.teamRepository.listTeamBoundPackageIds([...fullnameByPackageId.keys()]);
-    const result = new Set<string>();
-    for (const packageId of boundIds) {
-      // oxlint-disable-next-line typescript-eslint/no-non-null-assertion
-      result.add(fullnameByPackageId.get(packageId)!);
+    for (const fullname of fullnames) {
+      readable.set(fullname, !unreadable.has(fullname));
     }
-    return result;
   }
 }

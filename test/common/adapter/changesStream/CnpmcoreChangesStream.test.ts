@@ -97,6 +97,27 @@ describe('test/common/adapter/changesStream/CnpmcoreChangesStream.test.ts', () =
       assert.deepEqual(res, [{ fullname: '', seq: '5' }]);
     });
 
+    it('should send authToken only to the origin of the registry', async () => {
+      const authorizations: (string | null)[] = [];
+      app.mockHttpclient(/_changes/, (_url, options) => {
+        authorizations.push(new Headers(options?.headers as Record<string, string>).get('authorization'));
+        return { status: 200, data: { results: [] } };
+      });
+      const cases = [
+        { host: 'https://r.cnpmjs.org/', authToken: 'cnpm_token' },
+        { host: 'https://r.cnpmjs.org/', authToken: undefined },
+        // registry.host and registry.changeStream have different origins
+        { host: 'https://registry.npmmirror.com', authToken: 'cnpm_token' },
+        { host: 'http://r.cnpmjs.org', authToken: 'cnpm_token' },
+        { host: '', authToken: 'cnpm_token' },
+      ];
+      for (const data of cases) {
+        const stream = cnpmcoreChangesStream.fetchChanges(Object.assign(registry, data), '1');
+        assert.equal((await stream.next()).done, true);
+      }
+      assert.deepEqual(authorizations, ['Bearer cnpm_token', null, null, null, null]);
+    });
+
     it('should not yield a cursor-only change when last_seq equals the last result', async () => {
       app.mockHttpclient(/https:\/\/r\.cnpmjs\.org/, {
         status: 200,

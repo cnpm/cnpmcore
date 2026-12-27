@@ -389,6 +389,22 @@ npm access grant read-only @mycompany:frontend @mycompany/secret-lib \
 - Packages without a team binding retain the original CDN caching strategy, whatever their scope
 - Binding a package to its first team does not remove what the CDN has already cached. Purge the CDN cache of the package, or wait until it expires
 
+### Private Packages in `_changes`
+
+By default `GET /_changes` returns the changes of all packages, also of packages with a team binding, so anonymous users can see their names and versions. With this option only a token that can read the package sees its changes:
+
+```bash
+CNPMCORE_CONFIG_ENABLE_PRIVATE_CHANGES_FILTER=true
+```
+
+If other cnpmcore registries sync from this one, prepare them before you turn it on:
+
+- Upgrade them first. Older versions read `_changes` without a token and stop getting the changes of private packages. They also ignore `last_seq` in the response, so they get stuck when more than 10000 changes in a row are omitted.
+- To sync private packages, set `authToken` on the registry in the downstream. The user of the token must be in a team with access. `changeStream` and `host` must have the same protocol, domain and port, otherwise the downstream does not send the token.
+- When a token gets access to a package later, the changes that were omitted before are not sent again. Sync the package once by hand in the downstream.
+
+A package that loses its last team binding is public again. The registry then adds a new change, so that downstream registries can discover it. Copies that they synced before the package was bound to a team are not withdrawn.
+
 ## API Endpoints
 
 ### npm CLI Compatible

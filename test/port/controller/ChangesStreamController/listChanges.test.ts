@@ -55,9 +55,16 @@ describe('test/port/controller/ChangesStreamController/listChanges.test.ts', () 
       assert.equal(res.status, 200);
       assert.equal(res.body.results.length, 2, `res.body.results.length: ${res.body.results.length}`);
     });
+  });
 
-    it('should omit team-private package events from the public feed', async () => {
+  describe('[GET /_changes] listChanges() with enablePrivateChangesFilter', () => {
+    beforeEach(() => {
+      mock(app.config.cnpmcore, 'enablePrivateChangesFilter', true);
+    });
+
+    it('should only show changes of team-private packages to callers who can read them', async () => {
       const victim = await TestUtil.createUser({ name: 'changes-victim-priv' });
+      const outsider = await TestUtil.createUser({ name: 'changes-outsider' });
       const publicPkg = await TestUtil.getFullPackage({ name: '@cnpm/changes-public', version: '1.0.0' });
       const privatePkg = await TestUtil.getFullPackage({ name: '@cnpm/changes-private', version: '1.0.0' });
       await app
@@ -88,10 +95,45 @@ describe('test/port/controller/ChangesStreamController/listChanges.test.ts', () 
         .expect(200);
 
       await setTimeout(100);
+      const list = async (authorization = '') => {
+        const res = await app.httpRequest().get('/_changes').set('authorization', authorization).expect(200);
+        const ids: string[] = res.body.results.map((r: { id: string }) => r.id);
+        assert.ok(ids.includes(publicPkg.name), `expected public package in feed, got ${ids.join(',')}`);
+        return { res, ids };
+      };
+
+      const anonymous = await list();
+      assert.ok(!anonymous.ids.includes(privatePkg.name));
+      // the answer depends on the caller
+      assert.equal(anonymous.res.headers['cache-control'], 'private, no-store');
+      assert.ok(!(await list(outsider.authorization)).ids.includes(privatePkg.name));
+      assert.ok(!(await list('Bearer cnpm_invalid')).ids.includes(privatePkg.name));
+
+      const member = await list(victim.authorization);
+      assert.ok(member.ids.includes(privatePkg.name));
+      assert.equal(member.res.headers['cache-control'], 'private, no-store');
+      const admin = await TestUtil.createAdmin();
+      assert.ok((await list(admin.authorization)).ids.includes(privatePkg.name));
+
+      // the binding decides, not allowScopes: the scope may be missing from the config
+      mock(app.config.cnpmcore, 'allowScopes', []);
+      assert.ok(!(await list()).ids.includes(privatePkg.name));
+
+      // without the filter everyone sees all changes, and the response has no new fields
+      mock(app.config.cnpmcore, 'enablePrivateChangesFilter', false);
+      const unfiltered = await list();
+      assert.ok(unfiltered.ids.includes(privatePkg.name));
+      assert.deepEqual(Object.keys(unfiltered.res.body), ['results']);
+      assert.equal(unfiltered.res.headers['cache-control'], undefined);
+    });
+
+    it('should not touch the cache header when there are no team-private packages', async () => {
+      await TestUtil.createPackage({ name: '@cnpm/changes-all-public' });
+      await setTimeout(100);
       const res = await app.httpRequest().get('/_changes').expect(200);
-      const ids = res.body.results.map((r: { id: string }) => r.id);
-      assert.ok(ids.includes(publicPkg.name), `expected public package in feed, got ${ids.join(',')}`);
-      assert.ok(!ids.includes(privatePkg.name), `private package must not appear in public _changes`);
+      assert.equal(res.body.results.length, 1);
+      assert.equal(res.body.last_seq, res.body.results[0].seq);
+      assert.equal(res.headers['cache-control'], undefined);
     });
 
     it('should keep advancing past omitted team-private events', async () => {
@@ -236,8 +278,22 @@ describe('test/port/controller/ChangesStreamController/listChanges.test.ts', () 
       assert.ok(ids.includes(names[1]), ids.join(','));
       assert.ok(!ids.includes(names[2]), ids.join(','));
 
-      // a repeated (no-op) revoke must not emit another change
+      // without the filter nothing was omitted, so there is nothing to announce
       const countOf = async (name: string) => (await listIds()).filter((id) => id === name).length;
+      await bind('changes-unbind-t1', names[1]);
+      mock(app.config.cnpmcore, 'enablePrivateChangesFilter', false);
+      const unfilteredCount = await countOf(names[1]);
+      await app
+        .httpRequest()
+        .delete('/-/team/cnpm/changes-unbind-t1/package')
+        .set('authorization', owner.authorization)
+        .send({ package: names[1] })
+        .expect(200);
+      await setTimeout(100);
+      assert.equal(await countOf(names[1]), unfilteredCount);
+      mock(app.config.cnpmcore, 'enablePrivateChangesFilter', true);
+
+      // a repeated (no-op) revoke must not emit another change
       const before = await countOf(names[0]);
       await app
         .httpRequest()
