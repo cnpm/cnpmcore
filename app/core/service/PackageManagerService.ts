@@ -1440,7 +1440,8 @@ export class PackageManagerService extends AbstractService {
 
     if (refreshAttr === 'maintainers') {
       const fullManifests = await this.distRepository.readDistBytesToJSON<PackageManifestType>(pkg.manifestsDist!);
-      if (fullManifests) {
+      // keep maintainers out of an unpublished package, older downstream registries don't remove it otherwise
+      if (fullManifests && !fullManifests.time?.unpublished) {
         const maintainers = await this.maintainers(pkg);
         fullManifests.maintainers = maintainers;
         await this._updatePackageManifestsToDists(pkg, fullManifests, null);
@@ -1465,7 +1466,7 @@ export class PackageManagerService extends AbstractService {
   ) {
     if (refreshAttr === 'maintainers') {
       const fullManifestsBuilder = await this.distRepository.readDistBytesToJSONBuilder(pkg.manifestsDist!);
-      if (fullManifestsBuilder) {
+      if (fullManifestsBuilder && !fullManifestsBuilder.hasIn(['time', 'unpublished'])) {
         const maintainers = await this.maintainers(pkg);
         fullManifestsBuilder.setIn(['maintainers'], maintainers);
         await this._updatePackageManifestsToDistsWithBuilder(pkg, fullManifestsBuilder, undefined);

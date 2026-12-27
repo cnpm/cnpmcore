@@ -294,6 +294,12 @@ export class PackageSyncerService extends AbstractService {
     time?: Record<string, string>,
     versions?: PackageManifestType['versions'],
   ) {
+    // an unpublished package can still have maintainers, e.g. https://registry.npmjs.org/godxxx
+    const hasVersions = !!versions && Object.keys(versions).length > 0;
+    if (time?.unpublished && !hasVersions) {
+      return true;
+    }
+
     if (maintainers && maintainers.length > 0) {
       return false;
     }
@@ -404,6 +410,8 @@ export class PackageSyncerService extends AbstractService {
       );
     }
 
+    // clear the error of an earlier attempt
+    task.error = '';
     // update log
     logs.push(`[${isoNow()}] 📝 Log URL: ${logUrl}`);
     logs.push(`[${isoNow()}] 🔗 ${url}`);
@@ -1341,8 +1349,9 @@ data sample: ${remoteData.subarray(0, 200).toString()}`;
     //   { name: 'bar', email: 'bar.laster.11@gmail.com' }
     // ],
     let maintainers = (packument.maintainers ?? []) as AuthorType[];
-    // only maintainers is empty and package is unpublished, then delete the package
-    if (maintainers.length === 0 && packument.isUnpublished) {
+    // delete the package when it is unpublished and has no maintainers or no versions
+    // an unpublished package can still have maintainers, e.g. https://registry.npmjs.org/godxxx
+    if (packument.isUnpublished && (maintainers.length === 0 || packument.diff([]).addedVersions.length === 0)) {
       await this.syncDeletePkg({ task, pkg, logs, logUrl, url: remoteUrl, data: remoteData });
       return;
     }
