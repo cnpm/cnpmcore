@@ -1,0 +1,74 @@
+name: Prepare Release
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Version to release (e.g. 4.38.0 or 5.0.0-beta.0), or patch / minor / major'
+        required: true
+        type: string
+
+permissions: {}
+
+concurrency:
+  group: ${{ github.workflow }}
+  cancel-in-progress: true
+
+jobs:
+  prepare:
+    if: github.repository == 'cnpm/cnpmcore'
+    name: Prepare Release
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout Git Source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: master
+          # The changelog lists every commit since the last release tag.
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Bump version and update changelog
+        id: bump
+        env:
+          VERSION: ${{ inputs.version }}
+        run: |
+          set -euo pipefail
+          npm version "$VERSION" --no-git-tag-version
+          version=$(jq -r .version package.json)
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+          # List user-facing changes first, starting from the last stable release.
+          previous=$(git describe --tags --abbrev=0 --match 'v*' --exclude '*-*')
+          commits=$(git log --first-parent --format="* %s ([%h](https://github.com/$GITHUB_REPOSITORY/commit/%h))" "$previous..HEAD")
+          {
+            echo "## $version ($(date -u +%F))"
+            echo
+            grep -E '^\* (feat|fix|perf)' <<< "$commits" || true
+            grep -vE '^\* (feat|fix|perf)' <<< "$commits" || true
+            echo
+          } > "$RUNNER_TEMP/notes.md"
+          # Insert the new section below the "# Changelog" title and its blank line.
+          sed -i "2r $RUNNER_TEMP/notes.md" CHANGELOG.md
+
+      - name: Open the release pull request
+        uses: peter-evans/create-pull-request@197560e40247a4a511e4a792e6dbcfbcabd37b03 # v8.1.4
+        with:
+          # CI does not run on pull requests that the default GITHUB_TOKEN opens.
+          token: ${{ secrets.GIT_TOKEN }}
+          add-paths: |
+            package.json
+            CHANGELOG.md
+          commit-message: 'release: v${{ steps.bump.outputs.version }}'
+          title: 'release: v${{ steps.bump.outputs.version }}'
+          branch: release/v${{ steps.bump.outputs.version }}
+          base: master
+          assignees: ${{ github.actor }}
+          body: |
+            Release cnpmcore v${{ steps.bump.outputs.version }}.
+
+            The new `CHANGELOG.md` section becomes the GitHub release notes, so edit it here if needed. If other pull requests land on master first, run Prepare Release again with the same version to refresh it.
+
+            Merging this pull request triggers the release workflow.

@@ -128,6 +128,18 @@ registry 指向本地 snapshot 服务，完整跑发布、查看、安装、dist
 
 详细步骤见 [docs/bundle.md](./docs/bundle.md)。
 
+## 发布版本
+
+合并 PR 到 master 不会自动发版，需要维护者手动发起：
+
+1. 运行 [Prepare Release](https://github.com/cnpm/cnpmcore/actions/workflows/prepare-release.yml)，填写版本号（如 `4.38.0`、`5.0.0-beta.0`），也可以填 `patch`、`minor` 或 `major`。它会更新 `package.json` 和 `CHANGELOG.md`，并创建 `release: vX.Y.Z` PR。
+2. 检查版本号和 changelog 后合并 PR。如果期间有其他 PR 先合并，用同一个版本号重新运行一次 Prepare Release。
+3. 在 [Release](https://github.com/cnpm/cnpmcore/actions/workflows/release.yml) 中审批 `release` 环境。通过后会发布 npm 包，再创建 GitHub Release 并发布 Docker 镜像。
+
+正式版本使用 npm 的 `latest` tag，预发布版本使用 `next`。
+
+发布中途失败时，在该次运行中选择 **Re-run failed jobs**。如果修复涉及 workflow 文件，合并修复后在 master 上手动运行 Release，它会继续发布尚未打 tag 的版本。
+
 ## 项目结构
 
 ```txt

@@ -1,18 +1,168 @@
 name: Release
+
 on:
   push:
     branches: [master]
+    paths:
+      - package.json
+  # Resume a release that failed or lost its place in the queue.
+  workflow_dispatch:
 
-permissions:
-  contents: write
-  deployments: write
-  issues: write
-  pull-requests: write
-  id-token: write
+permissions: {}
+
+# Queue releases instead of cancelling them: a release must not stop halfway.
+concurrency:
+  group: release
+  cancel-in-progress: false
 
 jobs:
-  release:
-    name: NPM
-    uses: cnpm/github-actions/.github/workflows/npm-release.yml@ab705e57cc5065b144c4bec854e850d9bbeb0478 # master
-    secrets:
-      GIT_TOKEN: ${{ secrets.GIT_TOKEN }}
+  check:
+    if: github.repository == 'cnpm/cnpmcore' && github.ref == 'refs/heads/master'
+    name: Check version
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    outputs:
+      version_changed: ${{ steps.version.outputs.changed }}
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - name: Checkout Git Source
+        uses: taiki-e/checkout-action@7d1e50e93dc4fb3bba58f85018fadf77898aee8b # v1
+
+      # The github-release job creates the tag after npm accepts the version, so
+      # a version without a tag is not released yet.
+      - name: Check version changes
+        id: version
+        run: |
+          set -euo pipefail
+          version=$(jq -r .version package.json)
+          tag=$(git ls-remote "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" "refs/tags/v$version")
+          if [ -n "$tag" ]; then
+            echo "v$version is already released."
+            echo "changed=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          if ! grep -qE "^## (<small>)?${version//./\\.} " CHANGELOG.md; then
+            echo "::error file=CHANGELOG.md::No entry for $version. Use the Prepare Release workflow to bump the version."
+            exit 1
+          fi
+          echo "changed=true" >> "$GITHUB_OUTPUT"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+  build:
+    name: Build npm package
+    needs: check
+    if: needs.check.outputs.version_changed == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout Git Source
+        uses: taiki-e/checkout-action@7d1e50e93dc4fb3bba58f85018fadf77898aee8b # v1
+
+      - name: Use Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
+        with:
+          node-version-file: .node-version
+          package-manager-cache: false
+
+      - name: setup utoo
+        uses: utooland/setup-utoo@e7aa4d726a17f79f68aed736476ea5bd68f8ba52 # v1
+
+      - name: Install Dependencies
+        run: ut
+
+      - name: Build and pack
+        run: |
+          ut tsc:prod
+          npm pack --ignore-scripts
+
+      - name: Upload npm package
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: npm-package
+          path: cnpmcore-*.tgz
+          if-no-files-found: error
+
+  publish-npm:
+    name: Publish to npm
+    needs: [check, build]
+    runs-on: ubuntu-latest
+    # Required reviewers on this environment approve each release.
+    environment: release
+    permissions:
+      id-token: write # npm trusted publishing
+    env:
+      VERSION: ${{ needs.check.outputs.version }}
+    steps:
+      - name: Use Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
+        with:
+          node-version: 26
+          check-latest: true
+          package-manager-cache: false
+
+      - name: Download npm package
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: npm-package
+
+      - name: Publish
+        run: |
+          set -euo pipefail
+          if curl -fsS -o /dev/null "https://registry.npmjs.org/cnpmcore/$VERSION"; then
+            echo "cnpmcore@$VERSION is already on npm."
+            exit 0
+          fi
+          # Without --tag, npm refuses a version lower than the current latest.
+          args=()
+          if [[ "$VERSION" == *-* ]]; then
+            args+=(--tag next)
+          fi
+          npm publish "./cnpmcore-$VERSION.tgz" "${args[@]}"
+
+      - name: Sync to npmmirror
+        continue-on-error: true
+        run: curl -fsS -X PUT https://registry-direct.npmmirror.com/-/package/cnpmcore/syncs
+
+  github-release:
+    name: Create GitHub release
+    needs: [check, publish-npm]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      VERSION: ${{ needs.check.outputs.version }}
+    steps:
+      - name: Checkout Git Source
+        uses: taiki-e/checkout-action@7d1e50e93dc4fb3bba58f85018fadf77898aee8b # v1
+
+      - name: Create GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          # The section of this version, without its heading.
+          awk -v version="$VERSION" '
+            /^## / { heading = $2; sub(/^<small>/, "", heading); found = heading == version; next }
+            found
+          ' CHANGELOG.md > "$RUNNER_TEMP/notes.md"
+          echo "**npm**: https://www.npmjs.com/package/cnpmcore/v/$VERSION" >> "$RUNNER_TEMP/notes.md"
+          args=()
+          if [[ "$VERSION" == *-* ]]; then
+            args+=(--prerelease)
+          fi
+          gh release create "v$VERSION" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
+            --title "v$VERSION" --notes-file "$RUNNER_TEMP/notes.md" "${args[@]}"
+
+  publish-docker:
+    name: Publish Docker image
+    needs: [check, publish-npm]
+    permissions:
+      contents: read
+      packages: write
+      attestations: write
+      id-token: write
+    uses: $/.github/workflows/release-image.yml
+    with:
+      version: ${{ needs.check.outputs.version }}
