@@ -13,6 +13,7 @@ import { RegistryManagerService } from '../../../app/core/service/RegistryManage
 import { ScopeManagerService } from '../../../app/core/service/ScopeManagerService.ts';
 import { TaskService } from '../../../app/core/service/TaskService.ts';
 import { RedisQueueAdapter } from '../../../app/infra/QueueAdapter.ts';
+import { Package as PackageModel } from '../../../app/repository/model/Package.ts';
 import { TaskRepository } from '../../../app/repository/TaskRepository.ts';
 import { TestUtil } from '../../../test/TestUtil.ts';
 
@@ -126,6 +127,19 @@ describe('test/core/service/ChangesStreamService.test.ts', () => {
     it('unscoped package should not sync custom registry', async () => {
       const res = await changesStreamService.needSync(cnpmRegistry, 'banana');
       assert.ok(!res);
+    });
+
+    it('should not sync a private package without registryId', async () => {
+      const name = '@cnpm/banana';
+      assert.equal(await changesStreamService.needSync(cnpmRegistry, name), true);
+      await TestUtil.createPackage({ name });
+      assert.equal(await changesStreamService.needSync(cnpmRegistry, name), false);
+
+      const where = { scope: '@cnpm', name: 'banana' };
+      await PackageModel.update(where, { registryId: null });
+      assert.equal(await changesStreamService.needSync(cnpmRegistry, name), false);
+      await PackageModel.update(where, { registryId: cnpmRegistry.registryId });
+      assert.equal(await changesStreamService.needSync(cnpmRegistry, name), true);
     });
 
     it('the package does not exist should not sync with any registry', async () => {

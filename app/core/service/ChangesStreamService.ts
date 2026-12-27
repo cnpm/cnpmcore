@@ -150,6 +150,7 @@ export class ChangesStreamService extends AbstractService {
 
   // 根据 regsitry 判断是否需要添加同步任务
   // 1. 如果该包已经指定了 registryId 则以 registryId 为准
+  // 1. 没有 registryId 的私有包不同步
   // 1. 该包的 scope 在当前 registry 下
   // 2. 如果 registry 下没有配置 scope (认为是通用 registry 地址) ，且该包的 scope 不在其他 registry 下
   public async needSync(registry: Registry, fullname: string): Promise<boolean> {
@@ -163,6 +164,11 @@ export class ChangesStreamService extends AbstractService {
 
     if (packageEntity?.registryId) {
       return registry.registryId === packageEntity.registryId;
+    }
+
+    // 私有包没有 registryId，说明是在支持多同步源之前发布的，和 self registry 的包一样不同步
+    if (packageEntity?.isPrivate) {
+      return false;
     }
 
     const scope = await this.scopeManagerService.findByName(scopeName);

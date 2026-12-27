@@ -691,7 +691,10 @@ taskQueue: ${taskQueueLength}/${taskQueueHighWaterSize} 🚧🚧🚧🚧🚧`,
     }
     logs.push(`[${isoNow()}] 🚧 log: ${logUrl}`);
 
-    if (registry.name === PresetRegistryName.self) {
+    // a private package without registryId was published before registries existed, only an admin can set its registry
+    const isPrivateWithoutRegistry =
+      pkg?.isPrivate && !pkg.registryId && !(task.data as SyncPackageTaskOptions).registryId;
+    if (registry.name === PresetRegistryName.self || isPrivateWithoutRegistry) {
       logs.push(`[${isoNow()}] ❌❌❌❌❌ ${fullname} has been published to the self registry, skip sync ❌❌❌❌❌`);
       await this.taskService.finishTask(task, TaskState.Fail, logs.join('\n'));
       this.logger.info(

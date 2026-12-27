@@ -99,7 +99,8 @@ export class PackageSyncController extends AbstractController {
     if (!registry && data.registryName) {
       throw new ForbiddenError(`Can't find target registry "${data.registryName}"`);
     }
-    if (packageEntity?.isPrivate && !registry) {
+    // a private package without registryId was published before registries existed, only an admin can set its registry
+    if (packageEntity?.isPrivate && (!registry || (!packageEntity.registryId && !isAdmin))) {
       throw new ForbiddenError(`Can't sync private package "${params.fullname}"`);
     }
     if (params.syncDownloadData && !this.packageSyncerService.allowSyncDownloadData) {
