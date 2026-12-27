@@ -100,6 +100,12 @@ jobs:
     if: ${{ always() }}
     needs: build-and-test-image
     runs-on: ubuntu-latest
+    # Publish one image at a time, so a manual run cannot push `latest` after a
+    # newer release. Pull requests publish nothing and do not wait.
+    concurrency:
+      group: publish-image${{ github.event_name == 'pull_request' && format('-{0}', github.run_id) || '' }}
+      cancel-in-progress: false
+      queue: max
     permissions:
       contents: read
       packages: write
