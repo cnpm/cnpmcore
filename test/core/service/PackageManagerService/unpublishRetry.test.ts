@@ -11,6 +11,7 @@ import { CacheService } from '../../../../app/core/service/CacheService.ts';
 import { PackageManagerService } from '../../../../app/core/service/PackageManagerService.ts';
 import { PackageSearchService } from '../../../../app/core/service/PackageSearchService.ts';
 import { TaskService } from '../../../../app/core/service/TaskService.ts';
+import { ChangeRepository } from '../../../../app/repository/ChangeRepository.ts';
 import { DistRepository } from '../../../../app/repository/DistRepository.ts';
 import { Change } from '../../../../app/repository/model/Change.ts';
 import { Task } from '../../../../app/repository/model/Task.ts';
@@ -63,13 +64,14 @@ describe('test/core/service/PackageManagerService/unpublishRetry.test.ts', () =>
     });
   });
 
-  async function assertNotifications(count: number) {
+  // The search index and cache listeners can run again on a retry, the change and its webhook can't.
+  async function assertNotifications(count: number, eventCount = count) {
     await Promise.all(events);
-    assert.equal(events.length, count);
+    assert.equal(events.length, eventCount);
     assert.equal((await Change.find({ targetName, type: PACKAGE_UNPUBLISHED })).length, count);
     assert.equal((await Task.find({ targetName, type: TaskType.CreateHook })).length, count);
     assert.equal(await tasks.getTaskQueueLength(TaskType.CreateHook), count);
-    assert.deepEqual(searchRemovals, Array(count).fill(targetName));
+    assert.deepEqual(searchRemovals, Array(eventCount).fill(targetName));
   }
 
   async function assertManifests(originalTime?: string) {
@@ -174,12 +176,34 @@ describe('test/core/service/PackageManagerService/unpublishRetry.test.ts', () =>
       const unpublished = await assertManifests();
 
       await manager.unpublishPackage(await reload());
-      await assertNotifications(1);
+      await assertNotifications(1, when === 'before' ? 2 : 1);
       await assertManifests(unpublished);
       const bytes = await nfs.getBytes(marker).catch((err) => assert.equal(err.status, 404));
       assert.equal(bytes, undefined);
     });
   }
+
+  it('removes the package from search when the first attempt stopped after recording the change', async () => {
+    const changes = await app.getEggObject(ChangeRepository);
+    const addChangeOnce = changes.addChangeOnce.bind(changes);
+    let failOnce = true;
+    mock(changes, 'addChangeOnce', async (...args: Parameters<typeof addChangeOnce>) => {
+      const added = await addChangeOnce(...args);
+      if (failOnce) {
+        failOnce = false;
+        throw new Error('worker stopped');
+      }
+      return added;
+    });
+    await assert.rejects(manager.unpublishPackage(await reload()), /worker stopped/);
+    assert.deepEqual(searchRemovals, []);
+
+    await manager.unpublishPackage(await reload());
+    await Promise.all(events);
+    assert.deepEqual(searchRemovals, [targetName]);
+    assert.equal((await Change.find({ targetName, type: PACKAGE_UNPUBLISHED })).length, 1);
+    assert.equal((await Task.find({ targetName, type: TaskType.CreateHook })).length, 1);
+  });
 
   it('notifies again after an old marker and a replacement that never arrived', async () => {
     const nfs = await app.getEggObject(NFSAdapter);
@@ -233,7 +257,7 @@ describe('test/core/service/PackageManagerService/unpublishRetry.test.ts', () =>
     await assertNotifications(1);
   });
 
-  it('finishes the last database write and emits exactly one event on retry', async () => {
+  it('finishes the last database write and notifies once on retry', async () => {
     const save = packages.savePackageDist.bind(packages);
     let failOnce = true;
     mock(packages, 'savePackageDist', async (pkg: Package, full: boolean) => {

@@ -1134,9 +1134,10 @@ export class PackageManagerService extends AbstractService {
     const hookTask = this.config.cnpmcore.hookEnable
       ? Task.createCreateHookTask(HookEvent.createUnpublishEvent(pkg.fullname, change.changeId))
       : undefined;
-    if (await this.changeRepository.addChangeOnce(change, hookTask)) {
-      this.eventBus.emit(PACKAGE_UNPUBLISHED, pkg.fullname, { hookTask });
-    }
+    const added = await this.changeRepository.addChangeOnce(change, hookTask);
+    // An earlier attempt may have stopped before the search index and cache listeners ran, and they
+    // can run again. Only the webhook must not be sent twice.
+    this.eventBus.emit(PACKAGE_UNPUBLISHED, pkg.fullname, { hookTask: added ? hookTask : undefined });
     // Storage may finish the delete even if the response is lost. A surviving marker
     // will reuse the committed change ID on the next attempt.
     const pending = pendingUnpublish(pkg);
