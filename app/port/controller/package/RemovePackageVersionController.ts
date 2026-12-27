@@ -41,13 +41,11 @@ export class RemovePackageVersionController extends AbstractController {
     const ensureRes = await this.ensurePublishAccess(ctx, fullname, true);
     const pkg = ensureRes.pkg;
     const version = this.getAndCheckVersionFromFilename(ctx, fullname, filenameWithVersion);
-    // Serialize with publication so a retry cannot race a new copy of the same version.
-    const locked = await this.cacheAdapter.usingLock(`${pkg.fullname}:publish`, 60, async () => {
-      if (await this.packageManagerService.resumeTarballUnpublish(pkg, { version, rev })) return;
+    await this.#usingPublishLock(pkg, async () => {
+      if (await this.packageManagerService.resumeTarballUnpublish(pkg, version, rev)) return;
       const packageVersion = await this.getPackageVersionEntity(pkg, version);
       await this.#removePackageVersion(pkg, packageVersion, rev);
     });
-    if (!locked) throw new ConflictError('Unable to create the publication lock, please try again later.');
     return { ok: true };
   }
 
@@ -71,19 +69,27 @@ export class RemovePackageVersionController extends AbstractController {
     }
     const ensureRes = await this.ensurePublishAccess(ctx, fullname, true);
     const pkg = ensureRes.pkg;
-    // try to remove the latest version first
-    const packageTag = await this.packageRepository.findPackageTag(pkg.packageId, 'latest');
-    let packageVersion: PackageVersion | null = null;
-    if (packageTag) {
-      packageVersion = await this.packageRepository.findPackageVersion(pkg.packageId, packageTag.version);
-    }
-    if (packageVersion) {
-      await this.#removePackageVersion(pkg, packageVersion);
-    } else {
-      this.logger.info('[PackageController:unpublishPackage] %s, packageId: %s', pkg.fullname, pkg.packageId);
-      await this.packageManagerService.unpublishPackage(pkg);
-    }
+    await this.#usingPublishLock(pkg, async () => {
+      // try to remove the latest version first
+      const packageTag = await this.packageRepository.findPackageTag(pkg.packageId, 'latest');
+      let packageVersion: PackageVersion | null = null;
+      if (packageTag) {
+        packageVersion = await this.packageRepository.findPackageVersion(pkg.packageId, packageTag.version);
+      }
+      if (packageVersion) {
+        await this.#removePackageVersion(pkg, packageVersion);
+      } else {
+        this.logger.info('[PackageController:unpublishPackage] %s, packageId: %s', pkg.fullname, pkg.packageId);
+        await this.packageManagerService.unpublishPackage(pkg);
+      }
+    });
     return { ok: true };
+  }
+
+  // Serialize with publication, so that an unpublish or its retry cannot remove data of a version being published.
+  async #usingPublishLock(pkg: Package, func: () => Promise<void>) {
+    const locked = await this.cacheAdapter.usingLock(`${pkg.fullname}:publish`, 60, func);
+    if (!locked) throw new ConflictError('Unable to create the publication lock, please try again later.');
   }
 
   async #removePackageVersion(pkg: Package, packageVersion: PackageVersion, tarballRev?: string) {

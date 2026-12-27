@@ -263,8 +263,16 @@ describe('test/port/controller/package/RemovePackageVersionController.test.ts', 
       await assertSingleNotification(targetName);
     });
 
-    async function interruptLastVersionRemoval(name: string) {
+    async function getPackumentRev(targetName: string) {
+      const { body } = await app.httpRequest().get(`/${targetName}`).expect(200);
+      return body._rev as string;
+    }
+
+    async function interruptLastVersionRemoval(name: string, usePackumentRev = false) {
       const request = await publishPrivateVersion(name);
+      if (usePackumentRev) {
+        request.url = request.url.replace(/[^/]+$/, await getPackumentRev(request.targetName));
+      }
       const create = Task.create.bind(Task);
       let failOnce = true;
       mock(Task, 'create', async (...args: unknown[]) => {
@@ -274,7 +282,7 @@ describe('test/port/controller/package/RemovePackageVersionController.test.ts', 
         }
         return Reflect.apply(create, Task, args);
       });
-      await request.remove().expect(500);
+      await request.remove(request.url).expect(500);
       assert.equal(failOnce, false);
       await app.httpRequest().get(`/${request.targetName}/1.0.0`).expect(404);
       return request;
@@ -317,6 +325,54 @@ describe('test/port/controller/package/RemovePackageVersionController.test.ts', 
       await remove().expect(409);
       await app.httpRequest().get(`/${targetName}/1.0.0`).expect(200);
       assert.equal((await Change.find({ targetName, type: PACKAGE_UNPUBLISHED })).length, 0);
+    });
+
+    it('should remove a republished version with the packument _rev that npm sends', async () => {
+      const name = 'unpublish-npm-rev';
+      const { targetName, waiter, url, remove } = await interruptLastVersionRemoval(name, true);
+      await publishPrivateVersion(name);
+      assert.ok(url.endsWith(`/${await getPackumentRev(targetName)}`));
+      const unpublished = waiter.await(PACKAGE_UNPUBLISHED);
+      await remove(url).expect(200);
+      await unpublished;
+      await app.httpRequest().get(`/${targetName}/1.0.0`).expect(404);
+      assert.equal((await Change.find({ targetName, type: PACKAGE_UNPUBLISHED })).length, 1);
+    });
+
+    for (const step of ['removePackageVersion', 'removeUnpublishedPackageMetadata'] as const) {
+      it(`should finish the tarball DELETE on retry when ${step} fails`, async () => {
+        const { targetName, waiter, remove } = await publishPrivateVersion('unpublish-steps');
+        const run = packageRepository[step].bind(packageRepository) as (...args: unknown[]) => Promise<void>;
+        let failOnce = true;
+        mock(packageRepository, step, async (...args: unknown[]) => {
+          if (failOnce) {
+            failOnce = false;
+            throw new Error(`${step} failed`);
+          }
+          await run(...args);
+        });
+        await remove().expect(500);
+        assert.equal(failOnce, false);
+
+        const unpublished = waiter.await(PACKAGE_UNPUBLISHED);
+        await remove().expect(200);
+        await unpublished;
+        await app.httpRequest().get(`/-/package/${targetName}/dist-tags`).expect(200).expect({});
+        await assertSingleNotification(targetName);
+      });
+    }
+
+    it('should not remove a package while it is being published', async () => {
+      const { targetName, remove } = await publishPrivateVersion('unpublish-locked');
+      const packageUrl = `/${targetName}/-rev/${await getPackumentRev(targetName)}`;
+      const cache = await app.getEggObject(CacheAdapter);
+      const locked = await cache.usingLock(`${targetName}:publish`, 60, async () => {
+        await remove(packageUrl).expect(409);
+      });
+      assert.ok(locked);
+      await app.httpRequest().get(`/${targetName}/1.0.0`).expect(200);
+      await remove(packageUrl).expect(200);
+      await app.httpRequest().get(`/${targetName}/1.0.0`).expect(404);
     });
 
     it('should 404 when version not exists', async () => {

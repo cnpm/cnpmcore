@@ -26,8 +26,10 @@ export class ChangeRepository extends AbstractRepository {
   async addChangeOnce(change: ChangeEntity, hookTask?: CreateHookTask) {
     try {
       await this.Change.transaction(async ({ connection }) => {
-        await ModelConvertor.convertEntityToModel(change, this.Change, { connection });
         if (hookTask) await ModelConvertor.convertEntityToModel(hookTask, this.Task, { connection });
+        // Insert the change last. Its ID is taken now but hidden until the commit, and a reader of
+        // /_changes that sees a higher ID first never comes back for it.
+        await ModelConvertor.convertEntityToModel(change, this.Change, { connection });
       });
       return true;
     } catch (err) {

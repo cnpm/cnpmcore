@@ -23,6 +23,7 @@ import { ScopeManagerService } from '../../../../app/core/service/ScopeManagerSe
 import { TaskService } from '../../../../app/core/service/TaskService.ts';
 import { UserService } from '../../../../app/core/service/UserService.ts';
 import { ChangeRepository } from '../../../../app/repository/ChangeRepository.ts';
+import { Change } from '../../../../app/repository/model/Change.ts';
 import { HistoryTask as HistoryTaskModel } from '../../../../app/repository/model/HistoryTask.ts';
 import { Package as PackageModel } from '../../../../app/repository/model/Package.ts';
 import { PackageVersion } from '../../../../app/repository/model/PackageVersion.ts';
@@ -99,6 +100,67 @@ describe('test/core/service/PackageSyncerService/executeTask.test.ts', () => {
         await sync(true);
         assert.deepEqual(duringDownload, [PACKAGE_VERSION_ADDED]);
         assert.deepEqual(await versionChanges(), [PACKAGE_VERSION_ADDED, PACKAGE_VERSION_ADDED]);
+      });
+
+      it(`should announce the removal if forceSyncHistory could not replace the versions (packument: ${usePackument})`, async () => {
+        mock(app.config.cnpmcore.experimental, 'syncPackageWithPackument', usePackument);
+        const data = await TestUtil.readFixturesJSONFile('registry.npmjs.org/foobar.json');
+        delete data.versions['1.0.0'];
+        const tarball = data.versions['1.1.0'].dist.tarball;
+        async function sync(forceSyncHistory = false) {
+          await packageSyncerService.createTask('foobar', { skipDependencies: true, forceSyncHistory });
+          const task = await packageSyncerService.findExecuteTask();
+          assert.ok(task);
+          await packageSyncerService.executeTask(task);
+        }
+        const countUnpublished = async () =>
+          (await Change.find({ targetName: 'foobar', type: PACKAGE_UNPUBLISHED })).length;
+
+        app.mockHttpclient('https://registry.npmjs.org/foobar', 'GET', { data, persist: false, repeats: 2 });
+        app.mockHttpclient(tarball, 'GET', {
+          data: await TestUtil.readFixturesFile('registry.npmjs.org/foobar/-/foobar-1.1.0.tgz'),
+          persist: false,
+        });
+        await sync();
+        app.mockHttpclient(tarball, 'GET', { status: 500, data: 'mock error', persist: false, repeats: 10 });
+        await sync(true);
+        // A downstream registry removes a package that has an unpublish time.
+        const { body } = await app.httpRequest().get('/foobar').expect(200);
+        assert.equal(body.versions, undefined);
+        assert.equal(body.time.unpublished, undefined);
+        assert.equal(await countUnpublished(), 0);
+
+        app.mockHttpclient('https://registry.npmjs.org/foobar', 'GET', { status: 404, data: '{}', persist: false });
+        const unpublished = (await app.getEventWaiter()).await(PACKAGE_UNPUBLISHED);
+        await sync();
+        await unpublished;
+        assert.equal(await countUnpublished(), 1);
+      });
+
+      it(`should keep the latest tag when forceSyncHistory cannot sync the upstream latest (packument: ${usePackument})`, async () => {
+        mock(app.config.cnpmcore.experimental, 'syncPackageWithPackument', usePackument);
+        const upstream = await TestUtil.readFixturesJSONFile('registry.npmjs.org/foobar.json');
+        const local = structuredClone(upstream);
+        delete local.versions['1.1.0'];
+        local['dist-tags'].latest = '1.0.0';
+        app.mockHttpclient(upstream.versions['1.0.0'].dist.tarball, 'GET', {
+          data: await TestUtil.readFixturesFile('registry.npmjs.org/foobar/-/foobar-1.0.0.tgz'),
+        });
+        app.mockHttpclient(upstream.versions['1.1.0'].dist.tarball, 'GET', { status: 500, data: 'mock error' });
+        for (const [data, forceSyncHistory] of [
+          [local, false],
+          [upstream, true],
+        ]) {
+          app.mockHttpclient('https://registry.npmjs.org/foobar', 'GET', { data, persist: false });
+          await packageSyncerService.createTask('foobar', { skipDependencies: true, forceSyncHistory });
+          const task = await packageSyncerService.findExecuteTask();
+          assert.ok(task);
+          await packageSyncerService.executeTask(task);
+          const { body } = await app.httpRequest().get('/foobar').expect(200);
+          assert.deepEqual(Object.keys(body.versions), ['1.0.0']);
+          assert.deepEqual(body['dist-tags'], { latest: '1.0.0' });
+          await app.httpRequest().get('/foobar/latest').expect(200);
+        }
       });
 
       it(`should skip malformed upstream versions (packument: ${usePackument})`, async () => {

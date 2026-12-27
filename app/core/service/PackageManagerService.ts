@@ -70,11 +70,12 @@ const DESCRIPTION_LIMIT = 1024 * 10;
 interface TarballDelete {
   version: string;
   rev: string;
+  packageVersionId: string;
 }
 
-interface UnpublishOptions {
-  skipChangeEvent?: boolean;
-  tarball?: TarballDelete;
+// npm sends the packument _rev with every unpublish. A republish does not change it.
+function packumentRev(pkg: Package) {
+  return `${pkg.id}-${pkg.packageId}`;
 }
 
 function pendingUnpublish(pkg: Package) {
@@ -1018,21 +1019,23 @@ export class PackageManagerService extends AbstractService {
     }
   }
 
-  public async resumeTarballUnpublish(pkg: Package, { version, rev }: TarballDelete) {
-    const pending = await this._readManifestForUnpublish(pendingUnpublish(pkg));
-    if (!pending?.changeId || pending.tarball?.version !== version || pending.tarball.rev !== rev) return false;
+  public async resumeTarballUnpublish(pkg: Package, version: string, rev: string) {
     const versions = await this.packageRepository.listPackageVersionNames(pkg.packageId);
-    if (versions.length) throw new ConflictError(`${pkg.fullname} has been republished`);
-
-    // The marker is written after version removal. Resume only the manifest writes and
-    // notification, never the removal of a version or its files.
-    const change = Change.create({ type: PACKAGE_UNPUBLISHED, targetName: pkg.fullname, data: {} });
-    change.changeId = pending.changeId;
-    await this._finishUnpublish(pkg, pending.time, change);
+    if (versions.length > 0 && rev === packumentRev(pkg)) return false;
+    const pending = await this._readManifestForUnpublish(pendingUnpublish(pkg));
+    const tarball = pending?.tarball;
+    if (tarball?.version !== version || tarball.rev !== rev) return false;
+    if (versions.length > 0) {
+      // The first attempt can also fail before it removes the version.
+      const current = await this.packageRepository.findPackageVersion(pkg.packageId, version);
+      if (!current || current.packageVersionId === tarball.packageVersionId) return false;
+      throw new ConflictError(`${pkg.fullname}@${version} has been republished`);
+    }
+    await this.unpublishPackage(pkg);
     return true;
   }
 
-  public async unpublishPackage(pkg: Package, { skipChangeEvent, tarball }: UnpublishOptions = {}) {
+  public async unpublishPackage(pkg: Package, tarball?: TarballDelete) {
     const versions = await this.packageRepository.listPackageVersionNames(pkg.packageId);
     const tags = await this.packageRepository.listPackageTags(pkg.packageId);
     // A previous attempt may have deleted the rows before replacing both manifests.
@@ -1040,14 +1043,10 @@ export class PackageManagerService extends AbstractService {
     for (const tag of tags) knownVersions.add(tag.version);
     const full = await this._readManifestForUnpublish(pkg.manifestsDist, knownVersions);
     const abbreviated = await this._readManifestForUnpublish(pkg.abbreviatedsDist, knownVersions);
-    for (const version of knownVersions) {
-      const pkgVersion = await this.packageRepository.findPackageVersion(pkg.packageId, version);
-      await this._removePackageVersionAndDist(pkg, version, pkgVersion);
-    }
-    await this.packageRepository.removeUnpublishedPackageMetadata(pkg.packageId);
 
     // Either surviving manifest can repair the other. A pending operation takes precedence
     // because the worker may have stopped between writing the manifests and recording the change.
+    // While versions exist, a marker can only be left over from an earlier operation.
     const pending = pendingUnpublish(pkg);
     const previous = versions.length === 0 ? await this._readManifestForUnpublish(pending) : undefined;
     const completed = versions.length === 0 && !previous ? (full ?? abbreviated) : undefined;
@@ -1057,32 +1056,49 @@ export class PackageManagerService extends AbstractService {
       modified: originalTime?.modified ?? pkg.updatedAt,
       unpublished: originalTime?.unpublished ?? new Date(),
     };
-    // forceSyncHistory temporarily removes the last version while replacing it. Never
-    // publish that intermediate state to /_changes or schedule a notification for it.
     let change: Change | undefined;
-    if (!completed && !skipChangeEvent) {
+    if (!completed) {
       change = Change.create({ type: PACKAGE_UNPUBLISHED, targetName: pkg.fullname, data: {} });
       if (previous?.changeId) {
         change.changeId = previous.changeId;
       } else {
+        // Save the marker before removing anything, so that a retry can finish from any point.
         const marker = { time, changeId: change.changeId, tarball };
         await this.distRepository.saveDist(pending, Buffer.from(JSON.stringify(marker)));
       }
     }
-    await this._finishUnpublish(pkg, time, change, full?.bytes, abbreviated?.bytes);
-    if (completed) {
+
+    for (const version of knownVersions) {
+      const pkgVersion = await this.packageRepository.findPackageVersion(pkg.packageId, version);
+      await this._removePackageVersionAndDist(pkg, version, pkgVersion);
+    }
+    await this.packageRepository.removeUnpublishedPackageMetadata(pkg.packageId);
+    await this._saveEmptyManifests(pkg, time, { force: !!change, full: full?.bytes, abbreviated: abbreviated?.bytes });
+    if (change) {
+      await this._finishUnpublish(pkg, change);
+    } else {
+      await this.cacheService.removeCache(pkg.fullname);
       this.logger.info(`[packageManagerService.unpublishPackage:skip] ${pkg.packageId} already unpublished`);
     }
     return versions.length;
   }
 
-  private async _finishUnpublish(
+  // forceSyncHistory removes the last version and then publishes it again. Keep the tags, and don't
+  // mark the package as unpublished: a downstream registry that syncs it now would remove it, and
+  // a later unpublish would look completed if the replacement fails.
+  private async _removeLastVersionForReplacement(pkg: Package, pkgVersion: PackageVersion) {
+    await this._removePackageVersionAndDist(pkg, pkgVersion.version, pkgVersion);
+    await this._saveEmptyManifests(pkg, { created: pkg.createdAt, modified: pkg.updatedAt }, { force: true });
+    await this.cacheService.removeCache(pkg.fullname);
+  }
+
+  private async _saveEmptyManifests(
     pkg: Package,
     time: PackageManifestType['time'],
-    change?: Change,
-    full?: Buffer,
-    abbreviated?: Buffer,
+    { force, full, abbreviated }: { force: boolean; full?: Buffer; abbreviated?: Buffer },
   ) {
+    // keep dist-tags for forward compatibility
+    // https://github.com/cnpm/cnpmjs.org/blob/ad622d55e384743b48e79bb6aec574a7f354ee9f/controllers/sync_module_worker.js#L828
     const bytes = Buffer.from(JSON.stringify({ _id: pkg.fullname, name: pkg.fullname, time, 'dist-tags': {} }));
     const info = { size: bytes.length, ...(await calculateIntegrity(bytes)) };
     const descriptionChanged = !!pkg.description;
@@ -1096,22 +1112,23 @@ export class PackageManagerService extends AbstractService {
       const isFull = dist === pkg.manifestsDist;
       if (!manifest?.equals(bytes)) await this.distRepository.saveDist(dist, bytes);
       const matches = dist.size === info.size && dist.shasum === info.shasum && dist.integrity === info.integrity;
-      if (!change && dist.id && matches && !(isFull && descriptionChanged)) continue;
+      if (!force && dist.id && matches && !(isFull && descriptionChanged)) continue;
       Object.assign(dist, info);
       await this.packageRepository.savePackageDist(pkg, isFull);
     }
+  }
+
+  private async _finishUnpublish(pkg: Package, change: Change) {
     try {
       await this.cacheService.removeCache(pkg.fullname);
     } catch (err) {
-      // A new unpublish also clears the cache in its event handler. A repair has no second attempt.
-      if (!change) throw err;
+      // The event handler clears the cache too.
       this.logger.warn(
         '[packageManagerService.unpublishPackage] Cache cleanup failed for %s: %s',
         pkg.fullname,
         err.message,
       );
     }
-    if (!change) return;
     const hookTask = this.config.cnpmcore.hookEnable
       ? Task.createCreateHookTask(HookEvent.createUnpublishEvent(pkg.fullname, change.changeId))
       : undefined;
@@ -1143,8 +1160,12 @@ export class PackageManagerService extends AbstractService {
     const currentVersions = await this.packageRepository.listPackageVersionNames(pkg.packageId);
     // only one version, unpublish the package
     if (currentVersions.length === 1 && currentVersions[0] === pkgVersion.version) {
-      const tarball = tarballRev ? { version: pkgVersion.version, rev: tarballRev } : undefined;
-      await this.unpublishPackage(pkg, { skipChangeEvent, tarball });
+      if (skipChangeEvent) {
+        await this._removeLastVersionForReplacement(pkg, pkgVersion);
+        return;
+      }
+      const { version, packageVersionId } = pkgVersion;
+      await this.unpublishPackage(pkg, tarballRev ? { version, rev: tarballRev, packageVersionId } : undefined);
       return;
     }
     // remove version & update tags
@@ -1781,7 +1802,7 @@ export class PackageManagerService extends AbstractService {
     // https://github.com/npm/registry/blob/master/docs/responses/package-metadata.md#full-metadata-format
     const data: PackageManifestType = {
       _id: `${pkg.fullname}`,
-      _rev: `${pkg.id}-${pkg.packageId}`,
+      _rev: packumentRev(pkg),
       'dist-tags': distTags,
       // the package name
       name: pkg.fullname,
