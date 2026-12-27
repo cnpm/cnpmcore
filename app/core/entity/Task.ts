@@ -51,6 +51,8 @@ export interface SyncPackageTaskOptions {
   upstreamRevRetries?: number;
   // the changes stream announced that the package was deleted
   upstreamDeleted?: boolean;
+  // host of the registry that the other upstream options are about
+  upstreamHost?: string;
   // number of the check, when an earlier task got 404 for the package
   upstreamNotFoundCheck?: number;
 }
@@ -81,6 +83,7 @@ export interface CreateSyncPackageTaskData extends TaskBaseData {
   upstreamRev?: string;
   upstreamRevRetries?: number;
   upstreamDeleted?: boolean;
+  upstreamHost?: string;
   upstreamNotFoundCheck?: number;
 }
 
@@ -178,6 +181,7 @@ export class Task<T extends TaskBaseData = TaskBaseData> extends Entity {
         upstreamRev: options?.upstreamRev,
         upstreamRevRetries: options?.upstreamRevRetries,
         upstreamDeleted: options?.upstreamDeleted,
+        upstreamHost: options?.upstreamHost,
         upstreamNotFoundCheck: options?.upstreamNotFoundCheck,
       },
     };

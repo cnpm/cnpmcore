@@ -225,6 +225,7 @@ export class ChangesStreamService extends AbstractService {
             skipDependencies: true,
             upstreamRev: rev,
             upstreamDeleted: deleted,
+            upstreamHost: registry.host,
             tips,
           });
           this.logger.info(
@@ -260,6 +261,7 @@ export class ChangesStreamService extends AbstractService {
             registryId: registry.registryId,
             upstreamRev: rev,
             upstreamDeleted: deleted,
+            upstreamHost: registry.host,
           });
         }
       }

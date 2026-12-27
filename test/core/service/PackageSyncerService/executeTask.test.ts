@@ -542,11 +542,18 @@ describe('test/core/service/PackageSyncerService/executeTask.test.ts', () => {
 
       let changesStreamService: ChangesStreamService;
       let registryId: string;
+      let registryHost: string;
 
       beforeEach(async () => {
         changesStreamService = await app.getEggObject(ChangesStreamService);
-        ({ registryId } = await registryManagerService.ensureDefaultRegistry());
+        ({ registryId, host: registryHost } = await registryManagerService.ensureDefaultRegistry());
       });
+
+      async function changeRegistryHost() {
+        registryHost = 'https://registry.example.com';
+        const { name, type, changeStream } = await registryManagerService.ensureDefaultRegistry();
+        await registryManagerService.updateRegistry(registryId, { name, type, changeStream, host: registryHost });
+      }
 
       const tarball = `https://registry.npmjs.org/${name}/-/${name}-0.0.0.tgz`;
 
@@ -561,12 +568,12 @@ describe('test/core/service/PackageSyncerService/executeTask.test.ts', () => {
         if (_rev) {
           const manifest = await TestUtil.readFixturesJSONFile(`registry.npmjs.org/${name}.json`);
           manifest.time['0.0.0'] = new Date().toISOString();
-          app.mockHttpclient(`https://registry.npmjs.org/${name}`, 'GET', {
+          app.mockHttpclient(`${registryHost}/${name}`, 'GET', {
             data: { ...manifest, _rev, ...changes },
             persist: false,
           });
         } else {
-          app.mockHttpclient(`https://registry.npmjs.org/${name}`, 'GET', {
+          app.mockHttpclient(`${registryHost}/${name}`, 'GET', {
             status: 404,
             data: '{"error":"Not found"}',
             persist: false,
@@ -576,7 +583,7 @@ describe('test/core/service/PackageSyncerService/executeTask.test.ts', () => {
       }
 
       async function syncStatus(status: number) {
-        app.mockHttpclient(`https://registry.npmjs.org/${name}`, 'GET', { status, data: '{}', persist: false });
+        app.mockHttpclient(`${registryHost}/${name}`, 'GET', { status, data: '{}', persist: false });
         return await executeTask();
       }
 
@@ -771,6 +778,41 @@ describe('test/core/service/PackageSyncerService/executeTask.test.ts', () => {
           await packageSyncerService.createTask(name);
           await assertKeptOn404(1);
           assert.equal(await retryAfter(0), 0);
+        });
+
+        it(`should check from the start when the host of the registry was changed (packument: ${usePackument})`, async () => {
+          await syncPackage();
+          await packageSyncerService.createTask(name, { registryId, upstreamRev: rev(9), upstreamHost: registryHost });
+          await assertKeptOn404(1);
+          await assertKeptUntilLastCheck();
+          await changeRegistryHost();
+          await assertKeptOn404(1);
+          setTime(day + minute);
+          assert.equal(await retryAfter(0), 1);
+          await assertKeptOn404(5);
+          setTime(day + 6 * minute);
+          assert.equal(await retryAfter(0), 1);
+          const { task } = await syncManifest(rev(1));
+          assert.equal(task.state, TaskState.Success);
+        });
+
+        it(`should not use a change of the old host of the registry (packument: ${usePackument})`, async () => {
+          const change = { registryId, upstreamRev: rev(9), upstreamDeleted: true, upstreamHost: registryHost };
+          await syncPackage();
+          await packageSyncerService.createTask(name, change);
+          const { log } = await syncManifest(rev(2));
+          assert.match(log, /will sync again in 1 minutes/);
+          await changeRegistryHost();
+          setTime(minute);
+          assert.equal(await retryAfter(0), 1);
+          await assertKeptOn404(1);
+
+          await packageSyncerService.createTask(name, change);
+          let { task } = await syncManifest(rev(1));
+          assert.equal(task.state, TaskState.Success);
+          await packageSyncerService.createTask(name, { ...change, upstreamHost: registryHost });
+          ({ task } = await syncManifest(rev(1)));
+          assert.equal(task.error, `Upstream has not reached rev ${rev(9)}`);
         });
 
         it(`should sync a change again soon when the next check is hours away (packument: ${usePackument})`, async () => {

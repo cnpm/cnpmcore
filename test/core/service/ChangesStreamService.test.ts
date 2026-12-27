@@ -216,9 +216,18 @@ describe('test/core/service/ChangesStreamService.test.ts', () => {
         const data = syncTask?.data as SyncPackageTaskOptions | undefined;
         assert.equal(data?.upstreamRev, rev);
         assert.equal(data?.upstreamDeleted, deleted);
+        assert.equal(data?.upstreamHost, 'https://registry.npmjs.org');
       }
       assert.deepEqual(retries, [
-        ['foo', { registryId: task.data.registryId, upstreamRev: '2-c', upstreamDeleted: true }],
+        [
+          'foo',
+          {
+            registryId: task.data.registryId,
+            upstreamRev: '2-c',
+            upstreamDeleted: true,
+            upstreamHost: 'https://registry.npmjs.org',
+          },
+        ],
       ]);
     });
 

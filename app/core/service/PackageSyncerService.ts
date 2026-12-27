@@ -68,6 +68,7 @@ type StalePackageOptions = Pick<
   | 'upstreamRev'
   | 'upstreamRevRetries'
   | 'upstreamDeleted'
+  | 'upstreamHost'
   | 'upstreamNotFoundCheck'
 >;
 export type StalePackageItem = StalePackageOptions & { fullname: string };
@@ -190,7 +191,7 @@ export class PackageSyncerService extends AbstractService {
   // ChangesStreamService.retryStalePackages() creates the task when the delay is over
   // returns the delay, or undefined when there were enough retries
   public async retryStalePackageLater(fullname: string, options: StalePackageOptions) {
-    const { registryId, upstreamRev, upstreamRevRetries = 0, upstreamDeleted } = options;
+    const { registryId, upstreamRev, upstreamRevRetries = 0, upstreamDeleted, upstreamHost } = options;
     const delay = STALE_PACKAGE_RETRY_DELAYS[upstreamRevRetries];
     if (!delay) return;
     const item: StalePackageItem = {
@@ -199,6 +200,7 @@ export class PackageSyncerService extends AbstractService {
       upstreamRev,
       upstreamRevRetries: upstreamRevRetries + 1,
       upstreamDeleted,
+      upstreamHost,
     };
     await this.delayQueueAdapter.push(STALE_PACKAGE_QUEUE, item, delay);
     return delay;
@@ -221,9 +223,9 @@ export class PackageSyncerService extends AbstractService {
 
   // the registry returned 404 for a package that we have, that can also be a delay or an outage of the registry
   // returns the next check, or undefined when all checks got a 404 and the package can be removed
-  private async checkMissingPackageLater(fullname: string, registryId: string, options: SyncPackageTaskOptions) {
+  private async checkMissingPackageLater(fullname: string, registry: Registry, options: SyncPackageTaskOptions) {
     const { skipDependencies, specificVersions, upstreamRev, upstreamRevRetries, upstreamNotFoundCheck } = options;
-    const key = this.getNotFoundCheckKey(fullname, registryId);
+    const key = this.getNotFoundCheckKey(fullname, registry);
     const value = await this.cacheAdapter.get(key);
     let { check, dueAt }: { check: number; dueAt: number } = value ? JSON.parse(value) : { check: 0, dueAt: 0 };
     const now = Date.now();
@@ -238,34 +240,36 @@ export class PackageSyncerService extends AbstractService {
     }
     const item: StalePackageItem = {
       fullname,
-      registryId,
+      registryId: registry.registryId,
       skipDependencies: !!skipDependencies,
       specificVersions,
       upstreamRev,
       upstreamRevRetries,
+      upstreamHost: registry.host,
       upstreamNotFoundCheck: check,
     };
     await this.delayQueueAdapter.push(STALE_PACKAGE_QUEUE, item, dueAt - now);
     return { check, dueAt };
   }
 
-  private getNotFoundCheckKey(fullname: string, registryId: string) {
-    return `CNPMCORE_NOT_FOUND_CHECK_${registryId}_${fullname}`;
+  // the host of a registry can change, the responses of the old host say nothing about the new one
+  private getNotFoundCheckKey(fullname: string, { registryId, host }: Registry) {
+    return `CNPMCORE_NOT_FOUND_CHECK_${registryId}_${host}_${fullname}`;
   }
 
-  private getManifestRevKey(fullname: string, registryId: string) {
-    return `CNPMCORE_MANIFEST_REV_${registryId}_${fullname}`;
+  private getManifestRevKey(fullname: string, { registryId, host }: Registry) {
+    return `CNPMCORE_MANIFEST_REV_${registryId}_${host}_${fullname}`;
   }
 
   // rev of the manifest that was used last, or 0 when that was not lately
-  private async getLastManifestRev(fullname: string, registryId: string) {
-    return Number(await this.cacheAdapter.get(this.getManifestRevKey(fullname, registryId)));
+  private async getLastManifestRev(fullname: string, registry: Registry) {
+    return Number(await this.cacheAdapter.get(this.getManifestRevKey(fullname, registry)));
   }
 
-  private async saveManifestRev(fullname: string, registryId: string, rev: number) {
+  private async saveManifestRev(fullname: string, registry: Registry, rev: number) {
     // the retry of an older change can come after a newer change
-    if (!(rev >= (await this.getLastManifestRev(fullname, registryId)))) return;
-    await this.cacheAdapter.set(this.getManifestRevKey(fullname, registryId), `${rev}`, MANIFEST_REV_MAX_AGE);
+    if (!(rev >= (await this.getLastManifestRev(fullname, registry)))) return;
+    await this.cacheAdapter.set(this.getManifestRevKey(fullname, registry), `${rev}`, MANIFEST_REV_MAX_AGE);
   }
 
   public async findTask(taskId: string) {
@@ -612,6 +616,17 @@ export class PackageSyncerService extends AbstractService {
     } = task.data as SyncPackageTaskOptions;
     let pkg = await this.packageRepository.findPackage(scope, name);
     const registry = await this.initSpecRegistry(task, pkg, scope);
+    const { upstreamHost } = task.data as SyncPackageTaskOptions;
+    if (upstreamHost && upstreamHost !== registry.host) {
+      // the host of the registry was changed since, so this is a normal sync of the new host
+      Object.assign(task.data as SyncPackageTaskOptions, {
+        upstreamRev: undefined,
+        upstreamRevRetries: undefined,
+        upstreamDeleted: undefined,
+        upstreamHost: undefined,
+        upstreamNotFoundCheck: undefined,
+      });
+    }
     const registryHost = this.npmRegistry.registry;
     const remoteAuthToken = registry.authToken;
     let logs: string[] = [];
@@ -770,9 +785,8 @@ data sample: ${remoteData.subarray(0, 200).toString()}`;
       return;
     }
 
-    const { registryId } = registry;
     if (status === 200) {
-      await this.cacheAdapter.delete(this.getNotFoundCheckKey(fullname, registryId));
+      await this.cacheAdapter.delete(this.getNotFoundCheckKey(fullname, registry));
     }
 
     // the registry has not caught up with its changes stream yet, sync again later
@@ -783,7 +797,7 @@ data sample: ${remoteData.subarray(0, 200).toString()}`;
       manifestRev = getRevNumber(upstreamRev);
     }
     // another task may have read a newer manifest already
-    const lastManifestRev = await this.getLastManifestRev(fullname, registryId);
+    const lastManifestRev = await this.getLastManifestRev(fullname, registry);
     const isOlderThanLast = manifestRev < lastManifestRev;
     if (isOlderThanLast || manifestRev < getRevNumber(upstreamRev)) {
       const reason = `Upstream has not reached rev ${isOlderThanLast ? lastManifestRev : upstreamRev}`;
@@ -810,14 +824,14 @@ data sample: ${remoteData.subarray(0, 200).toString()}`;
       let nextCheck: { check: number; dueAt: number } | undefined;
       // the package was published again when a newer manifest was used since
       if (upstreamDeleted && !(lastManifestRev > getRevNumber(upstreamRev))) {
-        await this.saveManifestRev(fullname, registryId, getRevNumber(upstreamRev));
+        await this.saveManifestRev(fullname, registry, getRevNumber(upstreamRev));
       } else {
         const canRemove =
           syncDeleteOnNotFound &&
           syncDeleteMode !== SyncDeleteMode.ignore &&
           (await this.packageVersionRepository.findAllVersions(scope, name)).length > 0;
         if (canRemove) {
-          nextCheck = await this.checkMissingPackageLater(fullname, registryId, task.data as SyncPackageTaskOptions);
+          nextCheck = await this.checkMissingPackageLater(fullname, registry, task.data as SyncPackageTaskOptions);
         }
         // the next check can be hours away, then a change needs its own retries
         const isLateCheck = !upstreamNotFoundCheck && !!nextCheck && nextCheck.check > 1;
@@ -854,12 +868,12 @@ data sample: ${remoteData.subarray(0, 200).toString()}`;
     }
     // deleted or blocked
     if (status === 451) {
-      await this.saveManifestRev(fullname, registryId, getRevNumber(upstreamRev));
+      await this.saveManifestRev(fullname, registry, getRevNumber(upstreamRev));
       await this.syncDeletePkg({ task, pkg, logs, logUrl, url: remoteUrl, data: remoteData });
       return;
     }
     if (status === 200) {
-      await this.saveManifestRev(fullname, registryId, manifestRev);
+      await this.saveManifestRev(fullname, registry, manifestRev);
     }
 
     logs.push(`[${isoNow()}] HTTP [${status}] body size: ${remoteData.length}, timing: ${JSON.stringify(res.timing)}`);
