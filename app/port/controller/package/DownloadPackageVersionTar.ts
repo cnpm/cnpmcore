@@ -4,7 +4,7 @@ import { HTTPContext, Context, HTTPController, HTTPMethod, HTTPMethodEnum, HTTPP
 import { NotFoundError } from 'egg/errors';
 
 import type { NFSAdapter } from '../../../common/adapter/NFSAdapter.ts';
-import { SyncMode } from '../../../common/constants.ts';
+import { PRIVATE_CACHE_CONTROL, SyncMode } from '../../../common/constants.ts';
 import { FULLNAME_REG_STRING, getScopeAndName } from '../../../common/PackageUtil.ts';
 import type { PackageManagerService } from '../../../core/service/PackageManagerService.ts';
 import type { PackageSyncerService } from '../../../core/service/PackageSyncerService.ts';
@@ -44,17 +44,18 @@ export class DownloadPackageVersionTarController extends AbstractController {
   })
   async download(@HTTPContext() ctx: Context, @HTTPParam() fullname: string, @HTTPParam() filenameWithVersion: string) {
     const [scope, name] = getScopeAndName(fullname);
-    await this.userRoleManager.checkReadAccess(ctx, scope, name);
-    // tgz file storeKey: `/packages/${this.fullname}/${version}/${filename}`
+    const isTeamBound = await this.userRoleManager.checkReadAccess(ctx, scope, name);
+    if (isTeamBound) {
+      ctx.set('cache-control', PRIVATE_CACHE_CONTROL);
+    }
     const version = this.getAndCheckVersionFromFilename(ctx, fullname, filenameWithVersion);
-    const storeKey = `/packages/${fullname}/${version}/${filenameWithVersion}.tgz`;
-    const downloadUrl = await this.nfsAdapter.getDownloadUrl(storeKey);
-
-    if (this.config.cnpmcore.syncMode === SyncMode.all && downloadUrl) {
-      // try nfs url first, avoid db query
-      this.packageManagerService.plusPackageVersionCounter(fullname, version);
-      ctx.redirect(downloadUrl);
-      return;
+    if (this.config.cnpmcore.syncMode === SyncMode.all) {
+      const downloadUrl = await this.getLiveVersionUrl(scope, name, version);
+      if (downloadUrl) {
+        this.packageManagerService.plusPackageVersionCounter(fullname, version, isTeamBound);
+        ctx.redirect(downloadUrl);
+        return;
+      }
     }
 
     // check package version in database
@@ -68,7 +69,11 @@ export class DownloadPackageVersionTarController extends AbstractController {
       if (this.config.cnpmcore.syncMode === SyncMode.proxy) {
         // proxy mode package version not found.
         const tgzStream = await this.getTgzProxyStream(ctx, fullname, version);
-        this.packageManagerService.plusPackageVersionCounter(fullname, version);
+        if (isTeamBound) {
+          // the upstream response headers were just copied, including its cache-control
+          ctx.set('cache-control', PRIVATE_CACHE_CONTROL);
+        }
+        this.packageManagerService.plusPackageVersionCounter(fullname, version, isTeamBound);
         const passThroughRemoteStream = new PassThrough();
         tgzStream.pipe(passThroughRemoteStream);
         ctx.attachment(`${filenameWithVersion}.tgz`);
@@ -77,24 +82,19 @@ export class DownloadPackageVersionTarController extends AbstractController {
       throw error;
     }
 
-    // read by nfs url
-    if (downloadUrl) {
-      this.packageManagerService.plusPackageVersionCounter(fullname, version);
-      ctx.redirect(downloadUrl);
-      return;
-    }
-    // read from database
     ctx.logger.info(
       '[PackageController:downloadVersionTar] %s@%s, packageVersionId: %s',
       pkg.fullname,
       version,
       packageVersion.packageVersionId,
     );
-    const urlOrStream = await this.packageManagerService.downloadPackageVersionTar(packageVersion);
+    // Some storage clients resolve a missing path to the bucket root.
+    const urlOrStream =
+      packageVersion.tarDist?.path && (await this.packageManagerService.downloadPackageVersionTar(packageVersion));
     if (!urlOrStream) {
       throw new NotFoundError(`"${filenameWithVersion}.tgz" not found`);
     }
-    this.packageManagerService.plusPackageVersionCounter(fullname, version);
+    this.packageManagerService.plusPackageVersionCounter(fullname, version, isTeamBound);
     if (typeof urlOrStream === 'string') {
       ctx.redirect(urlOrStream);
       return;
@@ -117,6 +117,17 @@ export class DownloadPackageVersionTarController extends AbstractController {
     // => /@emotion/utils/-/utils-0.11.3.tgz
     const filenameWithVersion = getScopeAndName(fullnameWithVersion)[1];
     return await this.download(ctx, fullname, filenameWithVersion);
+  }
+
+  // Storage can generate a URL even after unpublish. Only redirect to a live version that is not blocked.
+  private async getLiveVersionUrl(scope: string, name: string, version: string) {
+    const tar = await this.packageRepository.findPackageVersionTar(scope, name, version);
+    if (!tar?.path) return;
+    if (this.config.cnpmcore.enableBlockPackageVersion) {
+      const { blocked } = await this.packageVersionBlockRepository.isVersionBlocked(tar.packageId, version);
+      if (blocked) return;
+    }
+    return await this.nfsAdapter.getDownloadUrl(tar.path);
   }
 
   private async getTgzProxyStream(ctx: Context, fullname: string, version: string) {

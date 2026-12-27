@@ -11,12 +11,14 @@ describe('test/repository/ScopeRepository.test.ts', () => {
 
   beforeEach(async () => {
     scopeRepository = await app.getEggObject(ScopeRepository);
-    cnpmjsScope = (await scopeRepository.saveScope(
+    const saved = await scopeRepository.saveScope(
       Scope.create({
         name: '@cnpmjs',
         registryId: '1',
       }),
-    )) as Scope;
+    );
+    assert.ok(saved);
+    cnpmjsScope = saved;
   });
 
   describe('RegistryRepository', () => {
@@ -33,12 +35,13 @@ describe('test/repository/ScopeRepository.test.ts', () => {
 
     it('list work', async () => {
       // list
-      const cnpmScope = (await scopeRepository.saveScope(
+      const cnpmScope = await scopeRepository.saveScope(
         Scope.create({
           name: '@cnpm',
           registryId: '1',
         }),
-      )) as Scope;
+      );
+      assert.ok(cnpmScope);
       const scopeRes = await scopeRepository.listScopes({});
       assert.deepEqual([cnpmjsScope.name, cnpmScope.name], Array.from(scopeRes.data.map((scope) => scope.name)));
     });
@@ -53,12 +56,13 @@ describe('test/repository/ScopeRepository.test.ts', () => {
 
     it('remove work', async () => {
       // remove
-      const cnpmScope = (await scopeRepository.saveScope(
+      const cnpmScope = await scopeRepository.saveScope(
         Scope.create({
           name: '@cnpm',
           registryId: '1',
         }),
-      )) as Scope;
+      );
+      assert.ok(cnpmScope);
       await scopeRepository.removeScope(cnpmjsScope.scopeId);
       const scopesAfterRemove = await scopeRepository.listScopes({});
       assert.deepEqual(Array.from(scopesAfterRemove.data.map((scope) => scope.name)), [cnpmScope.name]);

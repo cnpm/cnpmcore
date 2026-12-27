@@ -50,13 +50,24 @@ psql $param --dbname=$db_name -c "\dt"
 # Default to the number of CPU cores
 cpu_cores=$(nproc 2>/dev/null || sysctl -n hw.ncpu 2>/dev/null || echo 4)
 max_workers=${CNPMCORE_TEST_WORKERS:-$cpu_cores}
-for i in $(seq 0 $max_workers); do
-  worker_db="${db_name}_${i}"
-  echo "😈 Reset worker database $worker_db"
-  dropdb $param $worker_db 2>/dev/null || true
-  createdb $param --echo --encoding=UTF8 $worker_db
-  for file in $sql_files; do
-    psql $param --set=ON_ERROR_STOP=1 --dbname=$worker_db --file=$file --quiet
+prepare_worker_database() {
+  echo "😈 Reset worker database $1"
+  dropdb $param --if-exists "$1"
+  createdb $param --echo --encoding=UTF8 "$1"
+  cat $sql_files | psql $param --set=ON_ERROR_STOP=1 --dbname="$1" --quiet
+}
+# if one fails, let the others finish before this script exits
+trap wait EXIT
+# VITEST_POOL_ID starts from 1. Run 8 at a time, to stay below the connection limit of the server.
+for ((i = 1; i <= max_workers; i += 8)); do
+  pids=()
+  for ((j = i; j < i + 8 && j <= max_workers; j++)); do
+    prepare_worker_database "${db_name}_${j}" &
+    pids+=($!)
+  done
+  # wait for each one, so that a failure also fails this script
+  for pid in "${pids[@]}"; do
+    wait "$pid"
   done
 done
 echo "🎉 prepare worker databases done"

@@ -38,7 +38,7 @@
 npm i cnpmcore
 ```
 
-1. 修改 `ts-config.json` 配置，这是因为 cnpmcore 使用了 [subPath](https://nodejs.org/api/packages.html#subpath-exports)
+1. 修改 `tsconfig.json` 配置，这是因为 cnpmcore 使用了 [subPath](https://nodejs.org/api/packages.html#subpath-exports)
 
 ```json
 {
@@ -69,7 +69,7 @@ export default {
 
 ```typescript
 import { SyncMode } from 'cnpmcore/common/constants';
-import { cnpmcoreConfig } from 'cnpmcore/common/config';
+import { cnpmcoreConfig } from 'cnpmcore/port/config';
 
 export default () => {
   const config = {};
@@ -162,7 +162,7 @@ export class MyAuthAdapter extends AuthAdapter {}
 import { AccessLevel, Context, SingletonProto } from 'egg';
 import { AuthAdapter } from 'cnpmcore/infra/AuthAdapter';
 import { randomUUID } from 'crypto';
-import { AuthUrlResult, userResult } from 'cnpmcore/dist/app/common/typing';
+import type { AuthUrlResult, userResult } from 'cnpmcore/common/typing';
 
 const ONE_DAY = 3600 * 24;
 

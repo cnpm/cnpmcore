@@ -6,6 +6,7 @@ import { E500 } from 'egg/errors';
 
 import { AbstractService } from '../../common/AbstractService.ts';
 import { AbstractChangeStream } from '../../common/adapter/changesStream/AbstractChangesStream.ts';
+import type { DelayQueueAdapter } from '../../common/adapter/DelayQueueAdapter.ts';
 import { GLOBAL_WORKER } from '../../common/constants.ts';
 import { TaskState, TaskType } from '../../common/enum/Task.ts';
 import { isTimeoutError } from '../../common/ErrorUtil.ts';
@@ -13,8 +14,13 @@ import { getScopeAndName } from '../../common/PackageUtil.ts';
 import type { PackageRepository } from '../../repository/PackageRepository.ts';
 import type { TaskRepository } from '../../repository/TaskRepository.ts';
 import type { Registry } from '../entity/Registry.ts';
-import { HOST_NAME, Task, type ChangesStreamTask } from '../entity/Task.ts';
-import { RegistryNotMatchError, type PackageSyncerService } from './PackageSyncerService.ts';
+import { HOST_NAME, Task, type ChangesStreamTask, type SyncPackageTaskOptions } from '../entity/Task.ts';
+import {
+  RegistryNotMatchError,
+  STALE_PACKAGE_QUEUE,
+  type PackageSyncerService,
+  type StalePackageItem,
+} from './PackageSyncerService.ts';
 import type { RegistryManagerService } from './RegistryManagerService.ts';
 import type { ScopeManagerService } from './ScopeManagerService.ts';
 import type { TaskService } from './TaskService.ts';
@@ -37,6 +43,8 @@ export class ChangesStreamService extends AbstractService {
   private readonly eggObjectFactory: EggObjectFactory;
   @Inject()
   private readonly packageRepository: PackageRepository;
+  @Inject()
+  private readonly delayQueueAdapter: DelayQueueAdapter;
 
   // 出于向下兼容考虑, changes_stream 类型 Task 分为
   // GLOBAL_WORKER: 默认的同步源
@@ -195,25 +203,35 @@ export class ChangesStreamService extends AbstractService {
 
     // 创建同步任务
     for await (const change of stream) {
-      const { fullname, seq } = change;
-      lastPackage = fullname;
+      const { fullname, seq, rev, deleted } = change;
       lastSince = seq;
+      if (!fullname) {
+        // cursor-only change, nothing to sync, just persist the new since
+        task.updateSyncData({ lastSince, lastPackage, taskCount: 0 });
+        await this.taskRepository.saveTask(task);
+        continue;
+      }
+      lastPackage = fullname;
       const valid = await this.needSync(registry, fullname);
       if (valid) {
         taskCount++;
         const tips = `Sync cause by changes_stream(${registry.changeStream}) update seq: ${seq}`;
+        let syncTask: Task;
         try {
-          const task = await this.packageSyncerService.createTask(fullname, {
+          syncTask = await this.packageSyncerService.createTask(fullname, {
             authorIp: HOST_NAME,
             authorId: 'ChangesStreamService',
             registryId: registry.registryId,
             skipDependencies: true,
+            upstreamRev: rev,
+            upstreamDeleted: deleted,
+            upstreamHost: registry.host,
             tips,
           });
           this.logger.info(
             '[ChangesStreamService.createTask:success] fullname: %s, task: %s, tips: %s',
             fullname,
-            task.id,
+            syncTask.id,
             tips,
           );
         } catch (err) {
@@ -235,6 +253,17 @@ export class ChangesStreamService extends AbstractService {
           );
           this.logger.error(err);
           continue;
+        }
+        // the change was merged into an earlier task, which may read the document before the change is visible.
+        // An error stops the stream here, so it reads this change again.
+        const { upstreamRev, upstreamHost } = syncTask.data as SyncPackageTaskOptions;
+        if (rev && (upstreamRev !== rev || upstreamHost !== registry.host)) {
+          await this.packageSyncerService.retryStalePackageLater(fullname, {
+            registryId: registry.registryId,
+            upstreamRev: rev,
+            upstreamDeleted: deleted,
+            upstreamHost: registry.host,
+          });
         }
       }
       // 实时更新 task 信息
@@ -258,5 +287,67 @@ export class ChangesStreamService extends AbstractService {
     }
 
     return { lastSince, taskCount };
+  }
+
+  // create the sync tasks of the stale packages that are due now, only one process should run it at a time
+  public async retryStalePackages() {
+    const items = await this.delayQueueAdapter.findDue<StalePackageItem>(STALE_PACKAGE_QUEUE);
+    for (const item of items) {
+      const { fullname, ...options } = item;
+      const { registryId, upstreamRev, upstreamRevRetries, upstreamHost, upstreamNotFoundCheck } = options;
+      const tips = upstreamNotFoundCheck
+        ? `Sync cause by missing upstream package, check: ${upstreamNotFoundCheck}`
+        : `Sync cause by stale upstream package, expected rev: ${upstreamRev}, retry: ${upstreamRevRetries}`;
+      try {
+        // the package or its scope may have moved to another registry since the change
+        const registry = registryId && (await this.registryManagerService.findByRegistryId(registryId));
+        if (!registry || !(await this.needSync(registry, fullname))) {
+          await this.delayQueueAdapter.remove(STALE_PACKAGE_QUEUE, item);
+          this.logger.info('[ChangesStreamService.retryStalePackages:skip] fullname: %s, tips: %s', fullname, tips);
+          continue;
+        }
+        // don't create a task while another one waits, that would move it to the end of the queue
+        let task = await this.taskRepository.findTaskByTargetName(fullname, TaskType.SyncPackage);
+        let merged = !!task;
+        if (!task) {
+          task = await this.packageSyncerService.createTask(fullname, {
+            skipDependencies: true,
+            ...options,
+            authorIp: HOST_NAME,
+            authorId: 'ChangesStreamService',
+            tips,
+          });
+          // another process can create a task at the same time
+          const data = task.data as SyncPackageTaskOptions;
+          merged =
+            data.upstreamRev !== upstreamRev ||
+            data.upstreamRevRetries !== upstreamRevRetries ||
+            data.upstreamHost !== upstreamHost ||
+            data.upstreamNotFoundCheck !== upstreamNotFoundCheck;
+        }
+        if (merged) {
+          // an earlier task is not finished, it may have read the old document already: wait once more
+          await this.packageSyncerService.postponeStalePackage(item);
+        } else {
+          await this.delayQueueAdapter.remove(STALE_PACKAGE_QUEUE, item);
+        }
+        this.logger.info(
+          '[ChangesStreamService.retryStalePackages:createTask] fullname: %s, task: %s, merged: %s, tips: %s',
+          fullname,
+          task.taskId,
+          merged,
+          tips,
+        );
+      } catch (err) {
+        // the item is still in the queue, the next run tries it again
+        this.logger.error(
+          '[ChangesStreamService.retryStalePackages:error] fullname: %s, error: %s, tips: %s',
+          fullname,
+          err,
+          tips,
+        );
+      }
+    }
+    return items.length;
   }
 }

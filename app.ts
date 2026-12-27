@@ -3,6 +3,7 @@ import path from 'node:path';
 
 import type { Application, ILifecycleBoot } from 'egg';
 
+import { buildWebhookAllowList } from './app/common/WebhookUrlUtil.ts';
 import { ChangesStreamService } from './app/core/service/ChangesStreamService.ts';
 
 declare module 'egg' {
@@ -29,6 +30,11 @@ export default class CnpmcoreAppHook implements ILifecycleBoot {
         app.getLogger('sqlLogger').info('[%s] %s', duration, sql);
       },
     };
+  }
+
+  configDidLoad() {
+    // fail at boot on a malformed entry, not on every hook request and delivery
+    buildWebhookAllowList(this.app.config.cnpmcore.hookAllowedCIDRs);
   }
 
   // Use willReady instead of didReady so that app.ready() awaits completion.
