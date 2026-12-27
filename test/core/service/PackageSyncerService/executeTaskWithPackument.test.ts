@@ -2682,6 +2682,8 @@ describe('test/core/service/PackageSyncerService/executeTaskWithPackument.test.t
       assert.ok(task);
       assert.equal(task.targetName, name);
       await packageSyncerService.executeTask(task);
+      // the latest tag moved, so a background job saves the README of 1.0.0 to the package manifests
+      await app.backgroundTasksFinished();
       stream = await packageSyncerService.findTaskLog(task);
       assert.ok(stream);
       log = await TestUtil.readStreamToLog(stream);
