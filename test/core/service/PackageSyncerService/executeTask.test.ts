@@ -530,10 +530,19 @@ describe('test/core/service/PackageSyncerService/executeTask.test.ts', () => {
       const name = 'cnpmcore-test-sync-deprecated';
       const minute = 60_000;
 
+      const tarball = `https://registry.npmjs.org/${name}/-/${name}-0.0.0.tgz`;
+
+      async function mockTarball() {
+        app.mockHttpclient(tarball, 'GET', {
+          data: await TestUtil.readFixturesFile('registry.npmjs.org/foobar/-/foobar-1.0.0.tgz'),
+        });
+      }
+
       // sync the manifest with the given rev, or 404
-      async function syncManifest(rev?: string) {
+      async function syncManifest(rev?: string, publishTime = new Date().toISOString()) {
         if (rev) {
           const manifest = await TestUtil.readFixturesJSONFile(`registry.npmjs.org/${name}.json`);
+          manifest.time['0.0.0'] = publishTime;
           app.mockHttpclient(`https://registry.npmjs.org/${name}`, 'GET', {
             data: { ...manifest, _rev: rev },
             persist: false,
@@ -565,17 +574,12 @@ describe('test/core/service/PackageSyncerService/executeTask.test.ts', () => {
         }
       }
 
-      beforeEach(async () => {
-        app.mockHttpclient(`https://registry.npmjs.org/${name}/-/${name}-0.0.0.tgz`, 'GET', {
-          data: await TestUtil.readFixturesFile('registry.npmjs.org/foobar/-/foobar-1.0.0.tgz'),
-        });
-      });
-
       for (const usePackument of [false, true]) {
         for (const syncDeleteOnNotFound of [false, true]) {
           it(`should sync a new package again until it is found (packument: ${usePackument}, syncDeleteOnNotFound: ${syncDeleteOnNotFound})`, async () => {
             mock(app.config.cnpmcore.experimental, 'syncPackageWithPackument', usePackument);
             mock(app.config.cnpmcore, 'syncDeleteOnNotFound', syncDeleteOnNotFound);
+            await mockTarball();
             await packageSyncerService.createTask(name, { upstreamRev: '2-abc' });
             let { task, log } = await syncManifest();
             assert.equal(task.state, TaskState.Fail);
@@ -599,6 +603,7 @@ describe('test/core/service/PackageSyncerService/executeTask.test.ts', () => {
 
         it(`should sync again when the manifest is older than the change (packument: ${usePackument})`, async () => {
           mock(app.config.cnpmcore.experimental, 'syncPackageWithPackument', usePackument);
+          await mockTarball();
           await packageSyncerService.createTask(name, { upstreamRev: '10-abc' });
           let { task, log } = await syncManifest('9-abc');
           assert.equal(task.state, TaskState.Success);
@@ -607,6 +612,34 @@ describe('test/core/service/PackageSyncerService/executeTask.test.ts', () => {
 
           ({ task, log } = await syncManifest('11-abc'));
           assert.equal(task.state, TaskState.Success);
+          assert.doesNotMatch(log, /will sync again/);
+          assert.equal(await retryAfter(60 * minute), 0);
+        });
+
+        it(`should sync again when the tarball of a new version is not available (packument: ${usePackument})`, async () => {
+          mock(app.config.cnpmcore.experimental, 'syncPackageWithPackument', usePackument);
+          app.mockHttpclient(tarball, 'GET', { status: 404, data: '', persist: false });
+          await packageSyncerService.createTask(name, { upstreamRev: '2-abc' });
+          let { task, log } = await syncManifest('2-abc');
+          assert.equal(task.state, TaskState.Fail);
+          assert.match(log, /Tarball of version 0\.0\.0 is not available, will sync again in 1 minutes/);
+          assert.equal(await retryAfter(2 * minute), 1);
+
+          await mockTarball();
+          ({ task, log } = await syncManifest('2-abc'));
+          assert.equal(task.state, TaskState.Success);
+          assert.doesNotMatch(log, /will sync again/);
+          const { data } = await packageManagerService.listPackageFullManifests('', name);
+          assert.deepEqual(Object.keys(data?.versions ?? {}), ['0.0.0']);
+          assert.equal(await retryAfter(60 * minute), 0);
+        });
+
+        it(`should not sync again when the tarball of an old version is not available (packument: ${usePackument})`, async () => {
+          mock(app.config.cnpmcore.experimental, 'syncPackageWithPackument', usePackument);
+          app.mockHttpclient(tarball, 'GET', { status: 404, data: '', persist: false });
+          await packageSyncerService.createTask(name, { upstreamRev: '2-abc' });
+          const { log } = await syncManifest('2-abc', '2021-12-11T18:09:24.624Z');
+          assert.match(log, /download tarball error/);
           assert.doesNotMatch(log, /will sync again/);
           assert.equal(await retryAfter(60 * minute), 0);
         });

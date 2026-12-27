@@ -42,9 +42,12 @@ import type { ScopeManagerService } from './ScopeManagerService.ts';
 import type { TaskService } from './TaskService.ts';
 import type { UserService } from './UserService.ts';
 
-// npm announces a change before every reader can see it, and a new package can be 404 for some minutes
+// npm announces a change before every reader can see it. For some minutes a new package or the tarball of
+// a new version can be 404, or the manifest can be an older one.
 const STALE_PACKAGE_QUEUE = 'sync_stale_package';
 const STALE_PACKAGE_RETRY_DELAYS = [60_000, 5 * 60_000, 30 * 60_000];
+// don't sync again for an old version, its tarball will stay missing
+const STALE_TARBALL_MAX_AGE = 60 * 60_000;
 
 type StalePackageOptions = Pick<SyncPackageTaskOptions, 'registryId' | 'upstreamRev' | 'upstreamRevRetries'>;
 
@@ -167,6 +170,15 @@ export class PackageSyncerService extends AbstractService {
       delay,
     );
     return delay;
+  }
+
+  // only for tasks that a change of the upstream registry caused
+  private async _retryStaleTaskLater(task: Task, reason: string, logs: string[]) {
+    const options = task.data as SyncPackageTaskOptions;
+    if (!options.upstreamRev) return;
+    const delay = await this.retryStalePackageLater(task.targetName, options);
+    if (!delay) return;
+    logs.push(`[${isoNow()}] ⏳ ${reason}, will sync again in ${delay / 60_000} minutes`);
   }
 
   // create the sync tasks of the packages that are due now
@@ -698,13 +710,8 @@ data sample: ${remoteData.subarray(0, 200).toString()}`;
 
     // the registry has not caught up with its changes stream: sync what it returns now, and sync again later
     const { upstreamRev } = task.data as SyncPackageTaskOptions;
-    if (upstreamRev && (status === 404 || getManifestRevNumber(remoteData) < getRevNumber(upstreamRev))) {
-      const delay = await this.retryStalePackageLater(fullname, task.data as SyncPackageTaskOptions);
-      if (delay) {
-        logs.push(
-          `[${isoNow()}] ⏳ Upstream has not reached rev ${upstreamRev}, will sync again in ${delay / 60_000} minutes`,
-        );
-      }
+    if (status === 404 || getManifestRevNumber(remoteData) < getRevNumber(upstreamRev)) {
+      await this._retryStaleTaskLater(task, `Upstream has not reached rev ${upstreamRev}`, logs);
     }
 
     if (status === 404) {
@@ -1108,6 +1115,9 @@ data sample: ${remoteData.subarray(0, 200).toString()}`;
         }
         lastErrorMessage = `download tarball error: ${err}`;
         logs.push(`[${isoNow()}] ❌ [${syncIndex}] Synced version ${version} fail, ${lastErrorMessage}`);
+        if (delay < STALE_TARBALL_MAX_AGE) {
+          await this._retryStaleTaskLater(task, `Tarball of version ${version} is not available`, logs);
+        }
         await this.taskService.appendTaskLog(task, logs.join('\n'));
         logs = [];
         continue;
@@ -1642,6 +1652,9 @@ ${diff.addedVersions.length} added, ${diff.removedVersions.length} removed, calc
         }
         lastErrorMessage = `download tarball error: ${err}`;
         logs.push(`[${isoNow()}] ❌ [${syncIndex}] Synced version ${version} fail, ${lastErrorMessage}`);
+        if (delay < STALE_TARBALL_MAX_AGE) {
+          await this._retryStaleTaskLater(task, `Tarball of version ${version} is not available`, logs);
+        }
         await this.taskService.appendTaskLog(task, logs.join('\n'));
         logs = [];
         continue;
