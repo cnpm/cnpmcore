@@ -777,7 +777,11 @@ data sample: ${remoteData.subarray(0, 200).toString()}`;
 
     // the registry has not caught up with its changes stream yet, sync again later
     const { upstreamRev, upstreamDeleted, upstreamNotFoundCheck } = task.data as SyncPackageTaskOptions;
-    const manifestRev = getRevNumber(getManifestValue(remoteData, ['_rev']));
+    let manifestRev = getRevNumber(getManifestValue(remoteData, ['_rev']));
+    if (!manifestRev && upstreamRev && getManifestValue(remoteData, ['time', 'unpublished'])) {
+      // the document of an unpublished package can be without _rev
+      manifestRev = getRevNumber(upstreamRev);
+    }
     // another task may have read a newer manifest already
     const lastManifestRev = await this.getLastManifestRev(fullname, registryId);
     const isOlderThanLast = manifestRev < lastManifestRev;
@@ -855,9 +859,7 @@ data sample: ${remoteData.subarray(0, 200).toString()}`;
       return;
     }
     if (status === 200) {
-      // the document of an unpublished package can be without _rev
-      const isWithoutRev = !manifestRev && upstreamRev && getManifestValue(remoteData, ['time', 'unpublished']);
-      await this.saveManifestRev(fullname, registryId, isWithoutRev ? getRevNumber(upstreamRev) : manifestRev);
+      await this.saveManifestRev(fullname, registryId, manifestRev);
     }
 
     logs.push(`[${isoNow()}] HTTP [${status}] body size: ${remoteData.length}, timing: ${JSON.stringify(res.timing)}`);

@@ -995,6 +995,10 @@ describe('test/core/service/PackageSyncerService/executeTask.test.ts', () => {
                   })
                 : await syncStatus(status);
             assert.equal((retryTask.data as SyncPackageTaskOptions).upstreamRev, rev(3));
+            if (status === 200) {
+              assert.equal(retryTask.error, 'Upstream has not reached rev 4');
+              assert.deepEqual(await getVersions(), ['0.0.0']);
+            }
 
             await packageSyncerService.createTask(name, { registryId });
             const { task } = await syncManifest(rev(3));

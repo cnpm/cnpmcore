@@ -397,32 +397,49 @@ describe('test/core/service/ChangesStreamService.test.ts', () => {
       assert.equal(await retryAfter(4 * minute), 1);
     });
 
-    for (const specificVersions of [undefined, ['1.0.0', '2.0.0']]) {
-      it(`should wait once more when an earlier task does not sync the versions: ${specificVersions?.join() ?? 'all'}`, async () => {
-        await packageSyncerService.createTask('banana', { specificVersions: ['1.0.0'] });
-        const earlierTask = await packageSyncerService.findExecuteTask();
-        assert.ok(earlierTask);
-        await packageSyncerService.postponeStalePackage({
-          fullname: 'banana',
-          registryId: npmRegistry.registryId,
-          specificVersions,
-        });
-        await packageSyncerService.postponeStalePackage({
-          fullname: 'banana',
-          registryId: npmRegistry.registryId,
-          specificVersions: ['1.0.0'],
-        });
-        assert.equal(await retryAfter(2 * minute), 2);
-        await taskService.finishTask(earlierTask, TaskState.Success, '');
-        assert.equal(await packageSyncerService.findExecuteTask(), null);
-
-        assert.equal(await retryAfter(4 * minute), 1);
+    it('should create one task after another for the items of a package', async () => {
+      const item = { fullname: 'banana', registryId: npmRegistry.registryId, upstreamNotFoundCheck: 1 };
+      await packageSyncerService.postponeStalePackage({ ...item, specificVersions: ['1.0.0'], skipDependencies: true });
+      await packageSyncerService.postponeStalePackage({
+        ...item,
+        specificVersions: ['1.0.0'],
+        skipDependencies: false,
+      });
+      await packageSyncerService.postponeStalePackage({ ...item, specificVersions: ['2.0.0'], skipDependencies: true });
+      const tasks: string[] = [];
+      for (const [index, count] of [3, 2, 1].entries()) {
+        assert.equal(await retryAfter(2 * (index + 1) * minute), count);
         const syncTask = await packageSyncerService.findExecuteTask();
         assert.ok(syncTask);
-        assert.deepEqual((syncTask.data as SyncPackageTaskOptions).specificVersions, specificVersions);
-        assert.equal(await retryAfter(60 * minute), 0);
+        const { specificVersions, skipDependencies } = syncTask.data as SyncPackageTaskOptions;
+        tasks.push(`${specificVersions?.join()} ${skipDependencies}`);
+        await taskService.finishTask(syncTask, TaskState.Success, '');
+      }
+      assert.deepEqual(tasks.sort(), ['1.0.0 false', '1.0.0 true', '2.0.0 true']);
+      assert.equal(await retryAfter(60 * minute), 0);
+    });
+
+    it('should wait once more when another process creates a task at the same time', async () => {
+      await packageSyncerService.createTask('banana');
+      await retryLater('banana');
+      const waitingTask = await taskRepository.findTaskByTargetName('banana', TaskType.SyncPackage);
+      let calls = 0;
+      mock(TaskRepository.prototype, 'findTaskByTargetName', async () => {
+        calls++;
+        return calls === 1 ? null : waitingTask;
       });
-    }
+      assert.equal(await retryAfter(2 * minute), 1);
+      await mock.restore();
+      const earlierTask = await packageSyncerService.findExecuteTask();
+      assert.ok(earlierTask);
+      assert.equal((earlierTask.data as SyncPackageTaskOptions).upstreamRev, undefined);
+      await taskService.finishTask(earlierTask, TaskState.Success, '');
+
+      assert.equal(await retryAfter(4 * minute), 1);
+      const syncTask = await packageSyncerService.findExecuteTask();
+      assert.ok(syncTask);
+      assert.equal((syncTask.data as SyncPackageTaskOptions).upstreamRev, '2-abc');
+    });
   });
 
   describe('suspendSync()', () => {

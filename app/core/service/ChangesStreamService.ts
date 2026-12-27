@@ -291,7 +291,7 @@ export class ChangesStreamService extends AbstractService {
     const items = await this.delayQueueAdapter.findDue<StalePackageItem>(STALE_PACKAGE_QUEUE);
     for (const item of items) {
       const { fullname, ...options } = item;
-      const { registryId, specificVersions, upstreamRev, upstreamRevRetries, upstreamNotFoundCheck } = options;
+      const { registryId, upstreamRev, upstreamRevRetries, upstreamNotFoundCheck } = options;
       const tips = upstreamNotFoundCheck
         ? `Sync cause by missing upstream package, check: ${upstreamNotFoundCheck}`
         : `Sync cause by stale upstream package, expected rev: ${upstreamRev}, retry: ${upstreamRevRetries}`;
@@ -303,22 +303,24 @@ export class ChangesStreamService extends AbstractService {
           this.logger.info('[ChangesStreamService.retryStalePackages:skip] fullname: %s, tips: %s', fullname, tips);
           continue;
         }
-        // creating a task again moves the waiting one to the end of the queue
-        const task =
-          (await this.taskRepository.findTaskByTargetName(fullname, TaskType.SyncPackage)) ??
-          (await this.packageSyncerService.createTask(fullname, {
+        // don't create a task while another one waits, that would move it to the end of the queue
+        let task = await this.taskRepository.findTaskByTargetName(fullname, TaskType.SyncPackage);
+        let merged = !!task;
+        if (!task) {
+          task = await this.packageSyncerService.createTask(fullname, {
             skipDependencies: true,
             ...options,
             authorIp: HOST_NAME,
             authorId: 'ChangesStreamService',
             tips,
-          }));
-        const data = task.data as SyncPackageTaskOptions;
-        const merged =
-          data.upstreamRev !== upstreamRev ||
-          data.upstreamRevRetries !== upstreamRevRetries ||
-          data.upstreamNotFoundCheck !== upstreamNotFoundCheck ||
-          (!!data.specificVersions && !specificVersions?.every((version) => data.specificVersions?.includes(version)));
+          });
+          // another process can create a task at the same time
+          const data = task.data as SyncPackageTaskOptions;
+          merged =
+            data.upstreamRev !== upstreamRev ||
+            data.upstreamRevRetries !== upstreamRevRetries ||
+            data.upstreamNotFoundCheck !== upstreamNotFoundCheck;
+        }
         if (merged) {
           // an earlier task is not finished, it may have read the old document already: wait once more
           await this.packageSyncerService.postponeStalePackage(item);
