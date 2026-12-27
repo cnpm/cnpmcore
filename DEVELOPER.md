@@ -133,8 +133,8 @@ registry 指向本地 snapshot 服务，完整跑发布、查看、安装、dist
 合并 PR 到 master 不会自动发版，需要维护者手动发起：
 
 1. 运行 [Prepare Release](https://github.com/cnpm/cnpmcore/actions/workflows/prepare-release.yml)，填写版本号（如 `4.38.0`、`5.0.0-beta.0`），也可以填 `patch`、`minor` 或 `major`。它会更新 `package.json` 和 `CHANGELOG.md`，并创建 `release: vX.Y.Z` PR。
-2. 检查版本号和 changelog 后合并 PR，major 版本要在 changelog 里写清 breaking changes。如果期间有其他 PR 先合并，用同一个版本号重新运行一次 Prepare Release。重新运行会覆盖手动修改，所以最后再改 changelog。
-3. 在 [Release](https://github.com/cnpm/cnpmcore/actions/workflows/release.yml) 中审批 `release` 环境。通过后会发布 npm 包，再创建 GitHub Release 并发布 Docker 镜像。
+2. 检查版本号和 changelog，major 版本要在 changelog 里写清 breaking changes。如果期间有其他 PR 先合并，用同一个版本号重新运行一次 Prepare Release。重新运行会覆盖手动修改，所以最后再改 changelog。
+3. 合并 PR。[Release](https://github.com/cnpm/cnpmcore/actions/workflows/release.yml) 会立即发布 npm 包，再创建 GitHub Release 并发布 Docker 镜像，中间没有审批。
 
 正式版本使用 npm 的 `latest` tag，预发布版本使用 `next`。
 
@@ -142,8 +142,6 @@ registry 指向本地 snapshot 服务，完整跑发布、查看、安装、dist
 
 - npm 包还没发布：合并修复后，在 master 上手动运行 Release。
 - npm 包已经发布：把 changelog 中该版本的内容存成文件，用 `gh release create vX.Y.Z --target <发版提交> --notes-file <文件>` 手动补上 GitHub Release（预发布版本加 `--prerelease`）。Docker 镜像随下一个版本发布。
-
-拒绝审批后，不要再批准这个版本，用 Prepare Release 准备一个新版本。
 
 ## 项目结构
 

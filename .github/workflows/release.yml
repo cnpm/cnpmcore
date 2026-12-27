@@ -89,7 +89,6 @@ jobs:
     name: Publish v${{ needs.check.outputs.version }} to npm
     needs: [check, build]
     runs-on: ubuntu-latest
-    # Required reviewers on this environment approve each release.
     environment: release
     permissions:
       id-token: write # npm trusted publishing
@@ -144,7 +143,7 @@ jobs:
       - name: Create GitHub release
         env:
           # The default token cannot tag this commit if a workflow file changed
-          # on master while the release waited for approval.
+          # on master after the release PR was merged.
           GH_TOKEN: ${{ secrets.GIT_TOKEN }}
         run: |
           set -euo pipefail
