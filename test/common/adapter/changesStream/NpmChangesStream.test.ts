@@ -66,6 +66,7 @@ describe('test/common/adapter/changesStream/NpmChangesStream.test.ts', () => {
               seq: 2,
               id: 'yj-binaryxml',
               changes: [{ rev: '89-288fe33f74d9ab42ccdcfbea2a4b16eb' }],
+              deleted: true,
             },
           ],
         },
@@ -75,7 +76,15 @@ describe('test/common/adapter/changesStream/NpmChangesStream.test.ts', () => {
       for await (const change of stream) {
         res.push(change);
       }
-      assert.equal(res.length, 2);
+      assert.deepEqual(res, [
+        {
+          fullname: 'create-react-component-helper',
+          seq: '1',
+          rev: '5-18d3f1e936474bec418e087d082af5eb',
+          deleted: undefined,
+        },
+        { fullname: 'yj-binaryxml', seq: '2', rev: '89-288fe33f74d9ab42ccdcfbea2a4b16eb', deleted: true },
+      ]);
     });
 
     it.skip('should read changes work', async () => {
