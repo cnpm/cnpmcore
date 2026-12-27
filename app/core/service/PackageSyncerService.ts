@@ -172,13 +172,22 @@ export class PackageSyncerService extends AbstractService {
     const { registryId, upstreamRev, upstreamRevRetries = 0 } = options;
     const delay = STALE_PACKAGE_RETRY_DELAYS[upstreamRevRetries];
     if (!delay) return;
-    if (registryId && (await this.isNewerRevSynced(fullname, registryId, upstreamRev))) {
+    if (!upstreamRevRetries && registryId && (await this.isNewerRevSynced(fullname, registryId, upstreamRev))) {
       // that sync was before this change, so it must not cancel this retry
       await this.cacheAdapter.delete(this.getSyncedRevKey(fullname, registryId));
     }
     const item: StalePackageItem = { fullname, registryId, upstreamRev, upstreamRevRetries: upstreamRevRetries + 1 };
     await this.delayQueueAdapter.push(STALE_PACKAGE_QUEUE, item, delay);
     return delay;
+  }
+
+  // wait for the same delay once more
+  public async postponeStalePackage(item: StalePackageItem) {
+    await this.delayQueueAdapter.push(
+      STALE_PACKAGE_QUEUE,
+      item,
+      STALE_PACKAGE_RETRY_DELAYS[item.upstreamRevRetries - 1],
+    );
   }
 
   // only for tasks that a change of the upstream registry caused
@@ -196,12 +205,13 @@ export class PackageSyncerService extends AbstractService {
     return `CNPMCORE_SYNCED_REV_${registryId}_${fullname}`;
   }
 
-  // the retries of older changes are not needed any more, they could even bring back an older manifest
-  private async saveSyncedRev(task: Task, registry: Registry, remoteData?: Buffer) {
+  // after a complete sync, the retries of older changes are not needed any more,
+  // they could even bring back an older manifest
+  private async saveSyncedRev(task: Task, registry: Registry, remoteData: Buffer) {
     const { upstreamRev, specificVersions } = task.data as SyncPackageTaskOptions;
     if (specificVersions) return;
-    // without a complete manifest, only the change of this task is handled
-    const rev = (remoteData && getManifestRevNumber(remoteData)) || getRevNumber(upstreamRev);
+    // a removed package has no manifest
+    const rev = getManifestRevNumber(remoteData) || getRevNumber(upstreamRev);
     if (!rev) return;
     await this.cacheAdapter.set(
       this.getSyncedRevKey(task.targetName, registry.registryId),
@@ -916,7 +926,7 @@ data sample: ${remoteData.subarray(0, 200).toString()}`;
     }
 
     let lastErrorMessage = '';
-    let hasStaleTarball = false;
+    let isComplete = true;
     const dependenciesSet = new Set<string>();
     const { data: existsData } = await this.packageManagerService.listPackageFullManifests(scope, name);
     const { data: abbreviatedManifests } = await this.packageManagerService.listPackageAbbreviatedManifests(
@@ -1144,7 +1154,7 @@ data sample: ${remoteData.subarray(0, 200).toString()}`;
         lastErrorMessage = `download tarball error: ${err}`;
         logs.push(`[${isoNow()}] ❌ [${syncIndex}] Synced version ${version} fail, ${lastErrorMessage}`);
         if (delay < STALE_TARBALL_MAX_AGE) {
-          hasStaleTarball = true;
+          isComplete = false;
           await this._retryStaleTaskLater(task, `Tarball of version ${version} is not available`, logs);
         }
         await this.taskService.appendTaskLog(task, logs.join('\n'));
@@ -1188,6 +1198,7 @@ data sample: ${remoteData.subarray(0, 200).toString()}`;
         } else {
           err.taskId = task.taskId;
           this.logger.error(err);
+          isComplete = false;
           lastErrorMessage = `publish error: ${err}`;
           logs.push(`[${isoNow()}] ❌ [${syncIndex}] Synced version ${version} error, ${lastErrorMessage}`);
           if (err.name === 'BadRequestError') {
@@ -1401,7 +1412,9 @@ data sample: ${remoteData.subarray(0, 200).toString()}`;
       await this.syncDownloadData(task, pkg);
     }
 
-    await this.saveSyncedRev(task, registry, hasStaleTarball ? undefined : remoteData);
+    if (isComplete) {
+      await this.saveSyncedRev(task, registry, remoteData);
+    }
 
     // clean cache
     await this.cacheService.removeCache(fullname);
@@ -1571,7 +1584,7 @@ data sample: ${remoteData.subarray(0, 200).toString()}`;
     }
 
     let lastErrorMessage = '';
-    let hasStaleTarball = false;
+    let isComplete = true;
     const dependenciesSet = new Set<string>();
     let existsVersions = await this.packageVersionRepository.findAllVersions(scope, name);
     // remove all versions for force sync history, only allow by admin
@@ -1685,7 +1698,7 @@ ${diff.addedVersions.length} added, ${diff.removedVersions.length} removed, calc
         lastErrorMessage = `download tarball error: ${err}`;
         logs.push(`[${isoNow()}] ❌ [${syncIndex}] Synced version ${version} fail, ${lastErrorMessage}`);
         if (delay < STALE_TARBALL_MAX_AGE) {
-          hasStaleTarball = true;
+          isComplete = false;
           await this._retryStaleTaskLater(task, `Tarball of version ${version} is not available`, logs);
         }
         await this.taskService.appendTaskLog(task, logs.join('\n'));
@@ -1732,6 +1745,7 @@ ${diff.addedVersions.length} added, ${diff.removedVersions.length} removed, calc
         } else {
           err.taskId = task.taskId;
           this.logger.error(err);
+          isComplete = false;
           lastErrorMessage = `publish error: ${err}`;
           logs.push(`[${isoNow()}] ❌ [${syncIndex}] Synced version ${version} error, ${lastErrorMessage}`);
           if (err.name === 'BadRequestError') {
@@ -1982,7 +1996,9 @@ ${diff.addedVersions.length} added, ${diff.removedVersions.length} removed, calc
       await this.syncDownloadData(task, pkg);
     }
 
-    await this.saveSyncedRev(task, registry, hasStaleTarball ? undefined : remoteData);
+    if (isComplete) {
+      await this.saveSyncedRev(task, registry, remoteData);
+    }
 
     // clean cache
     await this.cacheService.removeCache(fullname);

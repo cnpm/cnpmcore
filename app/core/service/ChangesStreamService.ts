@@ -308,11 +308,7 @@ export class ChangesStreamService extends AbstractService {
         const merged = data.upstreamRev !== upstreamRev || data.upstreamRevRetries !== upstreamRevRetries;
         if (merged) {
           // an earlier task is not finished, it may have read the old document already: wait once more
-          await this.packageSyncerService.retryStalePackageLater(fullname, {
-            registryId,
-            upstreamRev,
-            upstreamRevRetries: upstreamRevRetries - 1,
-          });
+          await this.packageSyncerService.postponeStalePackage(item);
         } else {
           await this.delayQueueAdapter.remove(STALE_PACKAGE_QUEUE, item);
         }
