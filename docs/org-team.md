@@ -200,7 +200,7 @@ curl http://localhost:7001/-/org/mycompany/team \
 npm team destroy @mycompany:frontend --registry=http://localhost:7001
 
 # HTTP
-curl -X DELETE http://localhost:7001/-/org/mycompany/team/frontend \
+curl -X DELETE http://localhost:7001/-/team/mycompany/frontend \
   -H "Authorization: Bearer <admin-token>"
 ```
 
@@ -295,35 +295,32 @@ npm access revoke @mycompany:frontend @mycompany/ui-lib \
 | 查看 Team / Team 信息 / Team 成员 | 登录用户                                        |
 | 添加 / 移除 Team 成员             | Admin、Org Owner 或 **Team Owner**              |
 | 授权 / 撤销包访问                 | Admin、Org Owner 或 **Team Owner**              |
-| 查看 Team 包列表                  | 登录用户                                        |
+| 查看 Team 包列表                  | Admin、Org Owner 或 Team 成员                   |
 
 > **Team Owner** 是 cnpmcore 的扩展角色。创建 Team 时，创建者自动成为 Team Owner。Team Owner 可以管理自己的团队，无需 Org 级别的 Owner 权限。
 
 ## 私有包读取鉴权
 
-cnpmcore 对 `allowScopes`（self scope）中的包支持基于 Team-Package 绑定的读取鉴权：
+cnpmcore 支持基于 Team-Package 绑定的读取鉴权，对所有包生效，与包的 scope 是否在 `allowScopes` 中无关：
 
-- **self scope + 无 team 绑定** = 所有人可读（无需登录）
-- **self scope + 有 team 绑定** = 仅 team 成员可读
+- **无 team 绑定** = 所有人可读（无需登录）
+- **有 team 绑定** = 仅 admin 和被授权 team 的成员可读
 
 ### 鉴权规则
 
 ```
 请求 GET /@scope/name（manifest / version / tarball）
   ↓
-scope 不在 allowScopes → 公开包，无需鉴权
-  ↓
-scope 在 allowScopes（self scope）：
-  1. 查找包是否有 Team-Package 绑定
-  2. 无绑定 → 放行（所有人可读）
-  3. 有绑定：
+查找包是否有 Team-Package 绑定
+  1. 无绑定 → 放行（所有人可读）
+  2. 有绑定：
      a. 未登录 → 401
      b. admin 用户 → 放行
      c. 用户在某个 Team 中且该 Team 被授权访问此包 → 放行
      d. 都不满足 → 403
 ```
 
-> **默认所有 self scope 包都是公开可读的。** 只有通过 Team-Package 绑定后，才会对该包启用读取鉴权。
+> **默认所有包都是公开可读的。** 只有通过 Team-Package 绑定后，才会对该包启用读取鉴权。
 
 ### 使用流程
 
@@ -387,8 +384,27 @@ npm access grant read-only @mycompany:frontend @mycompany/secret-lib \
 
 ### CDN 缓存行为
 
-- self scope 包的响应头设为 `Cache-Control: private, no-store`，不会被 CDN 缓存
-- 非 self scope 包保持原有 CDN 缓存策略不变
+- 有 team 绑定的包，manifest、版本信息、文件和 tarball 的响应头都设为 `Cache-Control: private, no-store`，不会被 CDN 缓存
+- 如果 tarball 下载会跳转到对象存储，这个响应头只对跳转生效，需要另外配置对象存储和它的 CDN 不缓存这些包的 tarball
+- 无 team 绑定的包保持原有 CDN 缓存策略不变，与 scope 无关
+- 给包首次绑定 team 时，CDN 上已有的缓存不会自动清除，需要手动刷新这个包的 CDN 缓存，或者等待缓存过期
+
+### `_changes` 里的私有包
+
+`GET /_changes` 默认返回所有包的变更，包括绑定了 team 的包，所以匿名用户也能看到这些包的包名和版本号。开启下面的配置后，只有能读取这个包的 token 才能看到它的变更：
+
+```bash
+CNPMCORE_CONFIG_ENABLE_PRIVATE_CHANGES_FILTER=true
+```
+
+如果有下游 cnpmcore 从这里同步，请先处理下游再开启：
+
+- 先升级下游。旧版本读取 `_changes` 时不带 token，会收不到私有包的变更。旧版本也不识别响应里的 `last_seq`，遇到连续超过 10000 条被隐藏的变更时会停在原地。
+- 下游要同步私有包时，给对应的 registry 设置 `authToken`，token 的用户要在被授权的 team 里。`changeStream` 和 `host` 的协议、域名和端口必须一致，否则下游不会发送 token。
+- 过期、失效或被拒绝的 token 按匿名处理，请求不会报错。这期间被隐藏的变更不会补发，更换 token 后要在下游手动同步这些包。
+- token 后来才获得某个包的权限时，之前被隐藏的变更也不会补发，同样要在下游手动同步一次这个包。
+
+开启后，包解绑最后一个 team 重新公开时会产生一条新的变更，下游可以据此发现它。包在绑定 team 之前已经被下游同步的内容不会被撤回。
 
 ## API 接口列表
 

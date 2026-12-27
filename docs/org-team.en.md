@@ -200,7 +200,7 @@ curl http://localhost:7001/-/org/mycompany/team \
 npm team destroy @mycompany:frontend --registry=http://localhost:7001
 
 # HTTP
-curl -X DELETE http://localhost:7001/-/org/mycompany/team/frontend \
+curl -X DELETE http://localhost:7001/-/team/mycompany/frontend \
   -H "Authorization: Bearer <admin-token>"
 ```
 
@@ -295,35 +295,32 @@ npm access revoke @mycompany:frontend @mycompany/ui-lib \
 | View Teams / Team info / Team members | Logged-in user                                       |
 | Add / Remove Team member              | Admin, Org Owner, or **Team Owner**                  |
 | Grant / Revoke package access         | Admin, Org Owner, or **Team Owner**                  |
-| View Team packages                    | Logged-in user                                       |
+| View Team packages                    | Admin, Org Owner, or Team member                     |
 
 > **Team Owner** is a cnpmcore extension role. When a team is created, the creator is automatically added as the team owner. Team owners can manage their own team without needing org-level owner permissions.
 
 ## Private Package Read Authentication
 
-cnpmcore supports Team-Package binding based read authentication for packages in `allowScopes` (self scope):
+cnpmcore supports Team-Package binding based read authentication. It applies to every package, whether or not its scope is in `allowScopes`:
 
-- **self scope + no team binding** = publicly readable (no login required)
-- **self scope + has team binding** = only team members can read
+- **no team binding** = publicly readable (no login required)
+- **has team binding** = only admins and members of a bound team can read
 
 ### Authentication Flow
 
 ```
 Request GET /@scope/name (manifest / version / tarball)
   ↓
-scope not in allowScopes → public package, no auth needed
-  ↓
-scope in allowScopes (self scope):
-  1. Check if package has Team-Package binding
-  2. No binding → allow (publicly readable)
-  3. Has binding:
+Check if package has Team-Package binding
+  1. No binding → allow (publicly readable)
+  2. Has binding:
      a. Not logged in → 401
      b. Admin user → allow
      c. User is in a Team that has access to this package → allow
      d. None of the above → 403
 ```
 
-> **By default, all self scope packages are publicly readable.** Read authentication is only enabled after a Team-Package binding is created.
+> **By default, all packages are publicly readable.** Read authentication is only enabled after a Team-Package binding is created.
 
 ### Usage Guide
 
@@ -387,8 +384,27 @@ npm access grant read-only @mycompany:frontend @mycompany/secret-lib \
 
 ### CDN Cache Behavior
 
-- Self scope packages have `Cache-Control: private, no-store` header, will not be cached by CDN
-- Non-self scope packages retain the original CDN caching strategy
+- Manifests, versions, files and tarballs of packages with a team binding have the `Cache-Control: private, no-store` header and will not be cached by CDN
+- If the registry redirects tarball downloads to object storage, the header only applies to the redirect. Configure the storage and its CDN not to cache the tarballs of these packages
+- Packages without a team binding retain the original CDN caching strategy, whatever their scope
+- Binding a package to its first team does not remove what the CDN has already cached. Purge the CDN cache of the package, or wait until it expires
+
+### Private Packages in `_changes`
+
+By default `GET /_changes` returns the changes of all packages, also of packages with a team binding, so anonymous users can see their names and versions. With this option only a token that can read the package sees its changes:
+
+```bash
+CNPMCORE_CONFIG_ENABLE_PRIVATE_CHANGES_FILTER=true
+```
+
+If other cnpmcore registries sync from this one, prepare them before you turn it on:
+
+- Upgrade them first. Older versions read `_changes` without a token and stop getting the changes of private packages. They also ignore `last_seq` in the response, so they get stuck when more than 10000 changes in a row are omitted.
+- To sync private packages, set `authToken` on the registry in the downstream. The user of the token must be in a team with access. `changeStream` and `host` must have the same protocol, domain and port, otherwise the downstream does not send the token.
+- An expired, revoked or rejected token counts as anonymous, the request does not fail. The changes omitted meanwhile are not sent again, so sync these packages by hand in the downstream after you replace the token.
+- The same applies when a token gets access to a package later: sync the package once by hand in the downstream.
+
+A package that loses its last team binding is public again. With the option on, the registry then adds a new change, so that downstream registries can discover it. Copies that they synced before the package was bound to a team are not withdrawn.
 
 ## API Endpoints
 

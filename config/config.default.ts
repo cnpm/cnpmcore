@@ -17,6 +17,9 @@ export const cnpmcoreConfig: CnpmcoreConfig = {
   name: 'cnpm',
   hookEnable: false,
   hooksLimit: 20,
+  hookAllowPrivateNetwork: false,
+  hookAllowedHosts: [],
+  hookAllowedCIDRs: [],
   sourceRegistry: env('CNPMCORE_CONFIG_SOURCE_REGISTRY', 'string', 'https://registry.npmjs.org'),
   sourceRegistryIsCNpm: env('CNPMCORE_CONFIG_SOURCE_REGISTRY_IS_CNPM', 'boolean', false),
   syncUpstreamFirst: false,
@@ -48,6 +51,8 @@ export const cnpmcoreConfig: CnpmcoreConfig = {
     cnpmcore_admin: 'admin@cnpmjs.org',
   },
   enableWebAuthn: env('CNPMCORE_CONFIG_ENABLE_WEB_AUTHN', 'boolean', false),
+  enableTokenCidrWhitelist: env('CNPMCORE_CONFIG_ENABLE_TOKEN_CIDR_WHITELIST', 'boolean', false),
+  enablePrivateChangesFilter: env('CNPMCORE_CONFIG_ENABLE_PRIVATE_CHANGES_FILTER', 'boolean', false),
   enableCDN: false,
   cdnCacheControlHeader: 'public, max-age=300',
   cdnVaryHeader: 'Accept, Accept-Encoding',
@@ -93,6 +98,12 @@ export default function startConfig(appInfo: EggAppConfig): DefaultConfig {
   const config = {} as DefaultConfig;
 
   config.keys = env('CNPMCORE_EGG_KEYS', 'string', randomUUID());
+  // Behind a reverse proxy, read the client ip from X-Forwarded-For. Set maxIpsCount to the number of
+  // trusted proxies: with 0 the first address in the header wins, and clients can forge that one, so
+  // enableTokenCidrWhitelist rejects every token with a cidr_whitelist.
+  // Without the variables both stay undefined, which keeps the values of egg or of a custom framework.
+  config.proxy = env('CNPMCORE_EGG_PROXY', 'boolean', undefined);
+  config.maxIpsCount = env('CNPMCORE_EGG_MAX_IPS_COUNT', 'number', undefined);
   config.cnpmcore = cnpmcoreConfig;
 
   // override config from framework / plugin

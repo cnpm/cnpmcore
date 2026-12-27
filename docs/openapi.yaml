@@ -489,8 +489,9 @@ paths:
     parameters:
       - { $ref: '#/components/parameters/Fullname' }
     put:
-      tags: [Search]
+      tags: [Search, Administration]
       summary: Synchronize a package into search
+      description: Requires the token of an administrator.
       operationId: syncSearchPackage
       security: [{ bearerAuth: [] }]
       responses:
@@ -498,8 +499,9 @@ paths:
         '4XX': { $ref: '#/components/responses/Error' }
         '200': { $ref: '#/components/responses/Json' }
     delete:
-      tags: [Search]
+      tags: [Search, Administration]
       summary: Delete a package from search
+      description: Requires the token of an administrator.
       operationId: deleteSearchPackage
       security: [{ bearerAuth: [] }]
       responses:

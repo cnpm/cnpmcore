@@ -1,5 +1,43 @@
 # Changelog
 
+## <small>4.37.17 (2026-12-26)</small>
+
+* fix: require admin for search index sync endpoint (#1180) ([2c03781](https://github.com/cnpm/cnpmcore/commit/2c03781)), closes [#1180](https://github.com/cnpm/cnpmcore/issues/1180)
+
+## <small>4.37.16 (2026-12-26)</small>
+
+* fix: validate webhook endpoints and mask hook secrets (#1179) ([c78f164](https://github.com/cnpm/cnpmcore/commit/c78f164)), closes [#1179](https://github.com/cnpm/cnpmcore/issues/1179)
+
+## <small>4.37.15 (2026-12-26)</small>
+
+* fix: restrict team package listing to members and admins (#1175) ([98e1a78](https://github.com/cnpm/cnpmcore/commit/98e1a78)), closes [#1175](https://github.com/cnpm/cnpmcore/issues/1175)
+
+## <small>4.37.14 (2026-12-26)</small>
+
+* fix: gate private package metadata reads with checkReadAccess (#1172) ([89ae833](https://github.com/cnpm/cnpmcore/commit/89ae833)), closes [#1172](https://github.com/cnpm/cnpmcore/issues/1172)
+
+## <small>4.37.13 (2026-12-26)</small>
+
+* fix: make CacheAdapter lock and unlock atomic (#1239) ([00e0f61](https://github.com/cnpm/cnpmcore/commit/00e0f61)), closes [#1239](https://github.com/cnpm/cnpmcore/issues/1239)
+* chore(deps): update codecov/codecov-action digest to 84b9289 (#1244) ([0cc29b2](https://github.com/cnpm/cnpmcore/commit/0cc29b2)), closes [#1244](https://github.com/cnpm/cnpmcore/issues/1244)
+* chore(deps): update fitzyracing1/workflow-autofix action to v0.3.0 (#1233) ([454f7fc](https://github.com/cnpm/cnpmcore/commit/454f7fc)), closes [#1233](https://github.com/cnpm/cnpmcore/issues/1233)
+* chore(deps): update fitzyracing1/workflow-autofix action to v0.4.0 (#1241) ([76ea819](https://github.com/cnpm/cnpmcore/commit/76ea819)), closes [#1241](https://github.com/cnpm/cnpmcore/issues/1241)
+* chore(deps): update node.js to v26.15.1 (#1237) ([cd9f5f0](https://github.com/cnpm/cnpmcore/commit/cd9f5f0)), closes [#1237](https://github.com/cnpm/cnpmcore/issues/1237)
+* chore(deps): update vite-plus related packages (#1236) ([1a2d577](https://github.com/cnpm/cnpmcore/commit/1a2d577)), closes [#1236](https://github.com/cnpm/cnpmcore/issues/1236)
+* chore(deps): update vite-plus related packages (#1238) ([9e14233](https://github.com/cnpm/cnpmcore/commit/9e14233)), closes [#1238](https://github.com/cnpm/cnpmcore/issues/1238)
+* chore(deps): update vite-plus related packages (#1245) ([c995015](https://github.com/cnpm/cnpmcore/commit/c995015)), closes [#1245](https://github.com/cnpm/cnpmcore/issues/1245)
+* ci: enable workflow-autofix sponsor note (#1231) ([5ff4faa](https://github.com/cnpm/cnpmcore/commit/5ff4faa)), closes [#1231](https://github.com/cnpm/cnpmcore/issues/1231)
+
+## <small>4.37.12 (2026-12-13)</small>
+
+* perf: reuse package manifest buffers for ETags and caching (#1232) ([eeccaf3](https://github.com/cnpm/cnpmcore/commit/eeccaf3)), closes [#1232](https://github.com/cnpm/cnpmcore/issues/1232)
+* chore: replace duplicate agent guidance with automated checks (#1224) ([b1670a1](https://github.com/cnpm/cnpmcore/commit/b1670a1)), closes [#1224](https://github.com/cnpm/cnpmcore/issues/1224)
+* chore(deps): update fitzyracing1/workflow-autofix action to v0.2.1 (#1228) ([7f65c43](https://github.com/cnpm/cnpmcore/commit/7f65c43)), closes [#1228](https://github.com/cnpm/cnpmcore/issues/1228)
+* chore(deps): update node.js to v26.15.0 (#1230) ([c209f99](https://github.com/cnpm/cnpmcore/commit/c209f99)), closes [#1230](https://github.com/cnpm/cnpmcore/issues/1230)
+* chore(deps): update vite-plus related packages (#1209) ([273ad74](https://github.com/cnpm/cnpmcore/commit/273ad74)), closes [#1209](https://github.com/cnpm/cnpmcore/issues/1209)
+* chore(deps): update vite-plus related packages (#1229) ([b3f0625](https://github.com/cnpm/cnpmcore/commit/b3f0625)), closes [#1229](https://github.com/cnpm/cnpmcore/issues/1229)
+* ci: add workflow-autofix check (#1227) ([c0a2818](https://github.com/cnpm/cnpmcore/commit/c0a2818)), closes [#1227](https://github.com/cnpm/cnpmcore/issues/1227)
+
 ## <small>4.37.11 (2026-12-04)</small>
 
 * fix: accept tokens containing hyphens in the Authorization header (#1221) ([5268758](https://github.com/cnpm/cnpmcore/commit/5268758)), closes [#1221](https://github.com/cnpm/cnpmcore/issues/1221) [#1144](https://github.com/cnpm/cnpmcore/issues/1144)

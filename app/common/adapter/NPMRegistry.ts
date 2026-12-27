@@ -89,11 +89,31 @@ export class NPMRegistry {
   // app.put('/:name/sync', sync.sync);
   public async createSyncTask(
     fullname: string,
-    optionalConfig?: { remoteAuthToken?: string },
+    optionalConfig?: { remoteAuthToken?: string; specificVersions?: string[] },
   ): Promise<RegistryResponse<{ ok: boolean; logId?: string }>> {
+    if (optionalConfig?.specificVersions) {
+      return await this.createSyncTaskWithToken(fullname, optionalConfig);
+    }
     const authorization = this.genAuthorizationHeader(optionalConfig?.remoteAuthToken);
     const url = `${this.registry}/${encodeURIComponent(fullname)}/sync?sync_upstream=true&nodeps=true`;
     return await this.requestJSON('PUT', url, undefined, { authorization });
+  }
+
+  // app.put('/-/package/:name/syncs'), sync all versions without `specificVersions`
+  public async createSyncTaskWithToken(
+    fullname: string,
+    optionalConfig?: { remoteAuthToken?: string; specificVersions?: string[] },
+  ): Promise<RegistryResponse<{ ok: boolean; logId?: string }>> {
+    const authorization = this.genAuthorizationHeader(optionalConfig?.remoteAuthToken);
+    const url = `${this.registry}/-/package/${encodeURIComponent(fullname)}/syncs`;
+    const specificVersions = optionalConfig?.specificVersions && JSON.stringify(optionalConfig.specificVersions);
+    const response = await this.requestJSON<{ ok: boolean; id?: string }>(
+      'PUT',
+      url,
+      { skipDependencies: true, specificVersions },
+      { headers: { authorization }, contentType: 'json' },
+    );
+    return { ...response, data: { ...response.data, logId: response.data?.id } };
   }
 
   // app.get('/:name/sync/log/:id', sync.getSyncLog);
@@ -107,7 +127,7 @@ export class NPMRegistry {
     const url = `${this.registry}/${encodeURIComponent(fullname)}/sync/log/${id}?offset=${offset}`;
     // { ok: true, syncDone: boolean, log: string, logUrl: string, error?: string }
     // https://registry.npmmirror.com/viewport-cli/sync/log/6943749899c5663aad8a534c
-    return await this.requestJSON('GET', url, undefined, { authorization });
+    return await this.requestJSON('GET', url, undefined, { headers: { authorization } });
   }
 
   public async getDownloadRanges(

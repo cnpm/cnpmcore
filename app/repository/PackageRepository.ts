@@ -1,5 +1,6 @@
 import { AccessLevel, Inject, SingletonProto } from 'egg';
 
+import { getFullname, getScopeAndName } from '../common/PackageUtil.ts';
 import type { BugVersionPackages } from '../core/entity/BugVersion.ts';
 import { Dist as DistEntity } from '../core/entity/Dist.ts';
 import { Package as PackageEntity } from '../core/entity/Package.ts';
@@ -262,6 +263,29 @@ export class PackageRepository extends AbstractRepository {
     return await Promise.all(models.map((model) => this.#convertPackageModelToEntity(model)));
   }
 
+  // Batch variant of findPackageId, packages that don't exist are left out
+  async listPackageIdsByFullnames(fullnames: string[]): Promise<{ fullname: string; packageId: string }[]> {
+    if (fullnames.length === 0) return [];
+    const namesByScope = new Map<string, string[]>();
+    for (const fullname of fullnames) {
+      const [scope, name] = getScopeAndName(fullname);
+      const names = namesByScope.get(scope);
+      if (names) {
+        names.push(name);
+      } else {
+        namesByScope.set(scope, [name]);
+      }
+    }
+    // one query for all scopes, each condition is a range of the (scope, name) index
+    const models = await this.Package.find({
+      $or: Array.from(namesByScope, ([scope, name]) => ({ scope, name })),
+    }).select('packageId', 'scope', 'name');
+    return Array.from(models, (model) => ({
+      fullname: getFullname(model.scope, model.name),
+      packageId: model.packageId,
+    }));
+  }
+
   async findPackageId(scope: string, name: string) {
     const model = await this.Package.findOne({ scope, name }).select('packageId');
     if (!model) return null;
@@ -434,6 +458,19 @@ export class PackageRepository extends AbstractRepository {
     return await this.fillPackageVersionEntityData(pkgVersionModel);
   }
 
+  // Resolve CDN downloads in one indexed lookup without loading the other manifests.
+  async findPackageVersionTar(scope: string, name: string, version: string) {
+    const [tar] = (await this.Dist.select('dists.path')
+      .join(this.PackageVersion, 'dists.distId = packageVersions.tarDistId')
+      .join(this.Package, 'packageVersions.packageId = packages.packageId')
+      .select('packages.packageId')
+      .where({ 'packages.scope': scope, 'packages.name': name, 'packageVersions.version': version })) as {
+      path: string;
+      packages: { packageId: string };
+    }[];
+    return tar && { packageId: tar.packages.packageId, path: tar.path };
+  }
+
   async listPackageVersions(packageId: string): Promise<PackageVersionEntity[]> {
     // FIXME: read all versions will hit the memory limit
     const models = await this.PackageVersion.find({ packageId }).order('id desc');
@@ -456,23 +493,25 @@ export class PackageRepository extends AbstractRepository {
   }
 
   async removePackageVersion(pkgVersion: PackageVersionEntity): Promise<void> {
-    const distRemoveCount = await this.Dist.remove({
-      distId: [
-        pkgVersion.abbreviatedDist.distId,
-        pkgVersion.manifestDist.distId,
-        pkgVersion.readmeDist.distId,
-        pkgVersion.tarDist.distId,
-      ],
+    const packageVersionId = pkgVersion.packageVersionId;
+    const distIds = [
+      pkgVersion.abbreviatedDist.distId,
+      pkgVersion.manifestDist.distId,
+      pkgVersion.readmeDist.distId,
+      pkgVersion.tarDist.distId,
+    ];
+    // A retry needs the dist records for as long as the version exists.
+    await this.PackageVersion.transaction(async ({ connection }) => {
+      await this.PackageVersionManifest.remove({ packageVersionId }, true, { connection });
+      await this.Dist.remove({ distId: distIds }, true, { connection });
+      await this.PackageVersion.remove({ packageVersionId }, true, { connection });
     });
-    const removeCount = await this.PackageVersion.remove({
-      packageVersionId: pkgVersion.packageVersionId,
-    });
-    this.logger.info(
-      '[PackageRepository:removePackageVersion:remove] %d dist rows, %d rows, packageVersionId: %s',
-      distRemoveCount,
-      removeCount,
-      pkgVersion.packageVersionId,
-    );
+  }
+
+  async removeUnpublishedPackageMetadata(packageId: string) {
+    // Include copies left by earlier unpublishes, even when the version rows are gone.
+    await this.PackageVersionManifest.remove({ packageId });
+    await this.PackageTag.remove({ packageId });
   }
 
   async savePackageVersionManifest(manifestEntity: PackageVersionManifestEntity): Promise<void> {
