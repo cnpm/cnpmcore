@@ -14,6 +14,9 @@ import { UserRepository } from '../../../../app/repository/UserRepository.ts';
 import { DATABASE_TYPE, database } from '../../../../config/database.ts';
 import { TestUtil } from '../../../TestUtil.ts';
 
+// Remote NFS clients (OSS, S3) expose url(), so a tarball download is a redirect instead of a stream.
+const nfsClientHasUrl = ['oss', 's3'].includes(process.env.CNPMCORE_NFS_TYPE ?? '');
+
 describe('test/port/controller/package/ReadAccessAuth.test.ts', () => {
   let adminUser: any;
   let normalUser: any;
@@ -121,6 +124,7 @@ describe('test/port/controller/package/ReadAccessAuth.test.ts', () => {
     }
 
     for (const suffix of [...readPaths, '/latest', '/latest/files/package.json', '/1.0.0/files/']) {
+      const isRedirect = suffix === '/latest/files/package.json' || (nfsClientHasUrl && suffix.endsWith('.tgz'));
       it(`should not let a shared cache store the response (${suffix || 'manifest'})`, async () => {
         mock(app.config.cnpmcore, 'enableCDN', true);
         mock(app.config.cnpmcore, 'enableUnpkg', true);
@@ -128,7 +132,7 @@ describe('test/port/controller/package/ReadAccessAuth.test.ts', () => {
           .httpRequest()
           .get(`/@cnpm/private-pkg${suffix}`)
           .set('authorization', teamMember.authorization)
-          .expect(suffix === '/latest/files/package.json' ? 302 : 200);
+          .expect(isRedirect ? 302 : 200);
         assert.equal(res.headers['cache-control'], 'private, no-store');
       });
     }
