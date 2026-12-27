@@ -138,11 +138,11 @@ jobs:
         uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6
         with:
           images: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}
-          # A stable version or a dispatch from a tag also moves `latest`.
+          # Use the released version or the tag that this runs from. Stable
+          # versions also move `latest`.
           tags: |
-            type=semver,pattern=v{{version}},value=${{ inputs.version }},enable=${{ inputs.version != '' }}
-            type=ref,event=branch,enable=${{ inputs.version == '' }}
-            type=ref,event=tag
+            type=semver,pattern={{raw}},value=${{ inputs.version && format('v{0}', inputs.version) }}
+            type=ref,event=branch,enable=${{ !inputs.version }}
 
       - name: Set cache date
         if: success() && !cancelled() && github.event_name != 'pull_request'

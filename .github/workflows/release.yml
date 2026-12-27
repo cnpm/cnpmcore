@@ -5,7 +5,7 @@ on:
     branches: [master]
     paths:
       - package.json
-  # Resume a release that failed or lost its place in the queue.
+  # Retry a version that did not reach npm.
   workflow_dispatch:
 
 permissions: {}
@@ -29,20 +29,21 @@ jobs:
       - name: Checkout Git Source
         uses: taiki-e/checkout-action@7d1e50e93dc4fb3bba58f85018fadf77898aee8b # v1
 
-      # The github-release job creates the tag after npm accepts the version, so
-      # a version without a tag is not released yet.
+      # Never repeat a version that npm has: this run may be on a later commit
+      # than the published package. npm can hide a new version for a while, so
+      # check the tag too.
       - name: Check version changes
         id: version
         run: |
           set -euo pipefail
           version=$(jq -r .version package.json)
           tag=$(git ls-remote "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" "refs/tags/v$version")
-          if [ -n "$tag" ]; then
-            echo "v$version is already released."
+          if [ -n "$tag" ] || curl -fsS -o /dev/null "https://registry.npmjs.org/cnpmcore/$version"; then
+            echo "::notice::v$version is already released."
             echo "changed=false" >> "$GITHUB_OUTPUT"
             exit 0
           fi
-          if ! grep -qE "^## (<small>)?${version//./\\.} " CHANGELOG.md; then
+          if ! grep -qF "## $version (" CHANGELOG.md; then
             echo "::error file=CHANGELOG.md::No entry for $version. Use the Prepare Release workflow to bump the version."
             exit 1
           fi
@@ -85,7 +86,7 @@ jobs:
           if-no-files-found: error
 
   publish-npm:
-    name: Publish to npm
+    name: Publish v${{ needs.check.outputs.version }} to npm
     needs: [check, build]
     runs-on: ubuntu-latest
     # Required reviewers on this environment approve each release.
@@ -110,10 +111,6 @@ jobs:
       - name: Publish
         run: |
           set -euo pipefail
-          if curl -fsS -o /dev/null "https://registry.npmjs.org/cnpmcore/$VERSION"; then
-            echo "cnpmcore@$VERSION is already on npm."
-            exit 0
-          fi
           # Without --tag, npm refuses a version lower than the current latest.
           args=()
           if [[ "$VERSION" == *-* ]]; then
@@ -130,7 +127,7 @@ jobs:
     needs: [check, publish-npm]
     runs-on: ubuntu-latest
     permissions:
-      contents: write
+      contents: read
     env:
       VERSION: ${{ needs.check.outputs.version }}
     steps:
@@ -139,14 +136,13 @@ jobs:
 
       - name: Create GitHub release
         env:
-          GH_TOKEN: ${{ github.token }}
+          # The default token cannot tag this commit if a workflow file changed
+          # on master while the release waited for approval.
+          GH_TOKEN: ${{ secrets.GIT_TOKEN }}
         run: |
           set -euo pipefail
           # The section of this version, without its heading.
-          awk -v version="$VERSION" '
-            /^## / { heading = $2; sub(/^<small>/, "", heading); found = heading == version; next }
-            found
-          ' CHANGELOG.md > "$RUNNER_TEMP/notes.md"
+          awk -v version="$VERSION" '/^## / { found = $2 == version; next } found' CHANGELOG.md > "$RUNNER_TEMP/notes.md"
           echo "**npm**: https://www.npmjs.com/package/cnpmcore/v/$VERSION" >> "$RUNNER_TEMP/notes.md"
           args=()
           if [[ "$VERSION" == *-* ]]; then

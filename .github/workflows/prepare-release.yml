@@ -69,6 +69,6 @@ jobs:
           body: |
             Release cnpmcore v${{ steps.bump.outputs.version }}.
 
-            The new `CHANGELOG.md` section becomes the GitHub release notes, so edit it here if needed. If other pull requests land on master first, run Prepare Release again with the same version to refresh it.
+            The new `CHANGELOG.md` section becomes the GitHub release notes. If other pull requests land on master first, run Prepare Release again with the same version. That replaces this branch, so edit the notes last. A major version needs its breaking changes described there.
 
             Merging this pull request triggers the release workflow.
