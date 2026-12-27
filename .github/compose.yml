@@ -55,7 +55,7 @@ services:
     image: redis:8
 
   elasticsearch:
-    image: docker.elastic.co/elasticsearch/elasticsearch:8.18.0
+    image: docker.elastic.co/elasticsearch/elasticsearch:8.19.27
     environment:
       discovery.type: single-node
       xpack.security.enabled: 'false'
