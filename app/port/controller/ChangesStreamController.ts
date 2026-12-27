@@ -38,16 +38,17 @@ export class ChangesStreamController extends AbstractController {
     // a run of omitted changes even when no change was returned.
     const maxScan = limit * ChangesStreamController.MAX_SCAN_PAGES;
     const results: ReturnType<typeof this.formatChange>[] = [];
-    const readable = new Map<string, boolean>();
     let cursor = params.since;
     let scanned = 0;
     let lastSeq: Change['id'] | undefined;
     while (results.length < limit && scanned < maxScan) {
       const changes = await this.changeRepository.query(cursor, limit);
-      await this.checkReadable(ctx, changes, readable);
+      // look up the access after reading the changes and again for each page: a package that becomes public
+      // meanwhile gets a new change, which must not be omitted
+      const unreadable = await this.findUnreadable(ctx, changes);
       for (const change of changes) {
         lastSeq = change.id;
-        if (!readable.get(change.targetName)) continue;
+        if (unreadable.has(change.targetName)) continue;
         results.push(this.formatChange(change));
         if (results.length >= limit) break;
       }
@@ -68,20 +69,18 @@ export class ChangesStreamController extends AbstractController {
     };
   }
 
-  // Adds the packages of the changes to `readable`, which keeps the answers of the previous pages
-  private async checkReadable(ctx: Context, changes: Change[], readable: Map<string, boolean>) {
-    const fullnames = new Set(changes.map((change) => change.targetName).filter((name) => !readable.has(name)));
+  // Returns the fullnames of the packages in the changes that the caller can't read
+  private async findUnreadable(ctx: Context, changes: Change[]): Promise<Set<string>> {
+    const fullnames = new Set(changes.map((change) => change.targetName));
     const pkgs = await this.packageRepository.listPackageIdsByFullnames([...fullnames]);
-    const { readable: readablePkgs, hasTeamBound } = await this.userRoleManager.filterReadablePackages(ctx, pkgs);
+    const { readable, hasTeamBound } = await this.userRoleManager.filterReadablePackages(ctx, pkgs);
     if (hasTeamBound) {
       ctx.set('cache-control', PRIVATE_CACHE_CONTROL);
     }
     const unreadable = new Set(pkgs.map((pkg) => pkg.fullname));
-    for (const pkg of readablePkgs) {
+    for (const pkg of readable) {
       unreadable.delete(pkg.fullname);
     }
-    for (const fullname of fullnames) {
-      readable.set(fullname, !unreadable.has(fullname));
-    }
+    return unreadable;
   }
 }

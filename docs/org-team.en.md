@@ -401,9 +401,10 @@ If other cnpmcore registries sync from this one, prepare them before you turn it
 
 - Upgrade them first. Older versions read `_changes` without a token and stop getting the changes of private packages. They also ignore `last_seq` in the response, so they get stuck when more than 10000 changes in a row are omitted.
 - To sync private packages, set `authToken` on the registry in the downstream. The user of the token must be in a team with access. `changeStream` and `host` must have the same protocol, domain and port, otherwise the downstream does not send the token.
-- When a token gets access to a package later, the changes that were omitted before are not sent again. Sync the package once by hand in the downstream.
+- An expired, revoked or rejected token counts as anonymous, the request does not fail. The changes omitted meanwhile are not sent again, so sync these packages by hand in the downstream after you replace the token.
+- The same applies when a token gets access to a package later: sync the package once by hand in the downstream.
 
-A package that loses its last team binding is public again. The registry then adds a new change, so that downstream registries can discover it. Copies that they synced before the package was bound to a team are not withdrawn.
+A package that loses its last team binding is public again. With the option on, the registry then adds a new change, so that downstream registries can discover it. Copies that they synced before the package was bound to a team are not withdrawn.
 
 ## API Endpoints
 
