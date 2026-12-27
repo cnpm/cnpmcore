@@ -10,6 +10,7 @@ import { fileURLToPath } from 'node:url';
 import { app as globalApp } from '@eggjs/mock/bootstrap';
 // 统一通过 coffee 执行 child_process，获取运行时的一些环境信息
 import coffee from 'coffee';
+import { BackgroundTaskHelper } from 'egg';
 import mysql from 'mysql2/promise';
 import { Client } from 'pg';
 import semver from 'semver';
@@ -65,9 +66,9 @@ export interface TestUser {
 
 export class TestUtil {
   private static connection: any;
-  private static tables: any;
   private static truncateSql: string;
   private static _app: any;
+  private static backgroundWorkTracked = false;
   private static tmpDirs: string[] = [];
   private static ua = 'npm/7.0.0 cnpmcore-unittest/1.0.0';
 
@@ -127,52 +128,59 @@ export class TestUtil {
     }
   }
 
-  static async getTableNames() {
-    if (!this.tables) {
-      const config = this.getDatabaseConfig();
-      if (config.type === DATABASE_TYPE.MySQL) {
-        const sql = `
-          SELECT TABLE_NAME FROM INFORMATION_SCHEMA.TABLES WHERE TABLE_SCHEMA = '${config.database}';`;
-        // [
-        //     { TABLE_NAME: 'binaries' },
-        //     { TABLE_NAME: 'changes' },
-        //     { TABLE_NAME: 'dists' },
-        //     { TABLE_NAME: 'history_tasks' },
-        //     { TABLE_NAME: 'hooks' },
-        // ...
-        //     { TABLE_NAME: 'token_packages' },
-        //     { TABLE_NAME: 'tokens' },
-        //     { TABLE_NAME: 'total' },
-        //     { TABLE_NAME: 'users' },
-        //     { TABLE_NAME: 'webauthn_credentials' }
-        // ]
-        const rows: { TABLE_NAME: string }[] = await this.query(sql);
-        this.tables = rows.map((row) => row.TABLE_NAME);
-      } else if (config.type === DATABASE_TYPE.PostgreSQL) {
-        const sql = "SELECT * FROM pg_catalog.pg_tables where schemaname = 'public';";
-        const rows: { tablename: string }[] = await this.query(sql);
-        this.tables = rows.map((row) => row.tablename);
-      }
-    }
-    return this.tables;
+  /**
+   * Event handlers and background tasks can outlive the request that started them. Let the
+   * `app.backgroundTasksFinished()` that runs after each test wait for them too, or they may
+   * write to the database after it was emptied for the next test.
+   */
+  static async trackBackgroundWork() {
+    if (this.backgroundWorkTracked) return;
+    this.backgroundWorkTracked = true;
+    const { app } = this;
+    const track = <T>(work: Promise<T>) => {
+      app._backgroundTasks.push(work.catch(() => {}));
+      return work;
+    };
+
+    const eventBus = await app.getEventbus();
+    const doEmit = eventBus.doEmit.bind(eventBus);
+    eventBus.doEmit = (...args: unknown[]) => track(doEmit(...args));
+
+    // oxlint-disable-next-line typescript-eslint/unbound-method
+    const { run } = BackgroundTaskHelper.prototype;
+    BackgroundTaskHelper.prototype.run = function (fn) {
+      run.call(this, () => track(fn()));
+    };
   }
 
   static async truncateDatabase() {
-    if (!this.truncateSql) {
-      const tables: string[] = await this.getTableNames();
-      // Use DELETE, not TRUNCATE. These tables hold a few rows, where DELETE takes about 1ms for all of them,
-      // while TRUNCATE recreates the table files under a server-wide lock: 100ms for one worker and more than
-      // 300ms with four, after every test.
-      if (database.type === DATABASE_TYPE.PostgreSQL) {
-        // One transaction per table, so that locks on several tables are never held at the same time,
-        // which could deadlock with ORM connections.
-        this.truncateSql = tables.map((table) => `BEGIN; DELETE FROM ${table}; COMMIT;`).join(' ');
-      } else if (database.type === DATABASE_TYPE.MySQL) {
-        const statements = tables.map((table) => `DELETE FROM ${table};`).join(' ');
+    if (database.type === DATABASE_TYPE.PostgreSQL) {
+      // Only truncate the tables that were written to since the last time: the others have no data pages.
+      // Do not use DELETE here. New rows would reuse the space of deleted ones, and queries without
+      // ORDER BY would no longer return rows in the order they were inserted.
+      const tables: { relname: string }[] = await this.query(
+        `SELECT relname FROM pg_class
+          WHERE relnamespace = 'public'::regnamespace AND relkind = 'r' AND pg_relation_size(oid) > 0;`,
+      );
+      // Execute per-table TRUNCATE as separate queries so each gets its own implicit transaction.
+      // Batching into a single query() call causes all ACCESS EXCLUSIVE locks to be held simultaneously,
+      // deadlocking with ORM connections.
+      for (const { relname } of tables) {
+        await this.query(`TRUNCATE TABLE ${relname} CASCADE;`);
+      }
+    } else if (database.type === DATABASE_TYPE.MySQL) {
+      // Use DELETE, not TRUNCATE. DELETE takes about 1ms for all of these small tables, while TRUNCATE
+      // recreates every table file under a server-wide lock: 100ms for one worker, over 300ms with four.
+      if (!this.truncateSql) {
+        const { database: name } = this.getDatabaseConfig();
+        const tables: { TABLE_NAME: string }[] = await this.query(
+          `SELECT TABLE_NAME FROM INFORMATION_SCHEMA.TABLES WHERE TABLE_SCHEMA = '${name}';`,
+        );
+        const statements = tables.map((table) => `DELETE FROM ${table.TABLE_NAME};`).join(' ');
         this.truncateSql = `SET FOREIGN_KEY_CHECKS=0; ${statements} SET FOREIGN_KEY_CHECKS=1;`;
       }
+      await this.query(this.truncateSql);
     }
-    await this.query(this.truncateSql);
   }
 
   static get app() {

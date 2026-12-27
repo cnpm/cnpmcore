@@ -56,14 +56,16 @@ prepare_worker_database() {
   createdb $param --echo --encoding=UTF8 "$1"
   cat $sql_files | psql $param --set=ON_ERROR_STOP=1 --dbname="$1" --quiet
 }
-pids=()
-# VITEST_POOL_ID starts from 1
-for ((i = 1; i <= max_workers; i++)); do
-  prepare_worker_database "${db_name}_${i}" &
-  pids+=($!)
-done
-# wait for each one, so that a failure also fails this script
-for ((i = 0; i < max_workers; i++)); do
-  wait "${pids[i]}"
+# VITEST_POOL_ID starts from 1. Run 8 at a time, to stay below the connection limit of the server.
+for ((i = 1; i <= max_workers; i += 8)); do
+  pids=()
+  for ((j = i; j < i + 8 && j <= max_workers; j++)); do
+    prepare_worker_database "${db_name}_${j}" &
+    pids+=($!)
+  done
+  # wait for each one, so that a failure also fails this script
+  for pid in "${pids[@]}"; do
+    wait "$pid"
+  done
 done
 echo "🎉 prepare worker databases done"

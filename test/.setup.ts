@@ -7,6 +7,7 @@ import { TestUtil } from './TestUtil.ts';
 vi.setConfig({ hookTimeout: 60_000 });
 
 beforeEach(async () => {
+  await TestUtil.trackBackgroundWork();
   // don't show console log on unittest by default
   TestUtil.app.loggers.disableConsole();
   // capture logs in memory for parallel test isolation (avoids shared log file race conditions)
