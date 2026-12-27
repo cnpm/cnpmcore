@@ -1,6 +1,13 @@
 name: Create and publish a Docker image
 
 on:
+  # release.yml calls this workflow after it publishes the npm package.
+  workflow_call:
+    inputs:
+      version:
+        description: 'Released version (without v prefix)'
+        required: true
+        type: string
   workflow_dispatch:
   pull_request:
     branches: [master]
@@ -26,34 +33,33 @@ jobs:
     env:
       IMAGE_VARIANT: ${{ matrix.image }}
 
-    services:
-      mysql:
-        image: mysql:9
-        env:
-          MYSQL_ALLOW_EMPTY_PASSWORD: 'yes'
-          MYSQL_DATABASE: cnpmcore
-        ports:
-          - 3306:3306
-        options: --health-cmd="mysqladmin ping" --health-interval=10s --health-timeout=5s --health-retries=5
-      redis:
-        image: redis:8
-        ports:
-          - 6379:6379
-
     steps:
       - name: Checkout repository
         uses: taiki-e/checkout-action@7d1e50e93dc4fb3bba58f85018fadf77898aee8b # v1
+
+      # Start them while the image is built.
+      - name: Start services and prepare database
+        id: services
+        background: true
+        timeout-minutes: 3
+        run: |
+          bash .github/start-services.sh mysql-latest redis-latest
+          bash ./prepare-database-mysql.sh
+        env:
+          MYSQL_DATABASE: cnpmcore
+          CNPMCORE_DATABASE_NAME: cnpmcore
+          CNPMCORE_TEST_WORKERS: 0
 
       # Refresh unlocked dependencies daily while reusing layers between runs.
       - name: Set cache date
         id: cache
         run: echo "date=$(date -u +%F)" >> "$GITHUB_OUTPUT"
 
-      - parallel:
-          - name: Set up Docker Buildx
-            uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
-          - name: Prepare database
-            run: CNPMCORE_TEST_WORKERS=0 CNPMCORE_DATABASE_NAME=cnpmcore bash ./prepare-database-mysql.sh
+      # Only a release needs Buildx and the cache, to publish the layers that this job tested. On pull requests,
+      # the Docker engine of the runner builds the image faster than Buildx can restore, load and save the layers.
+      - name: Set up Docker Buildx
+        if: github.event_name != 'pull_request'
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
 
       - name: Build ${{ matrix.image }} image for testing
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7
@@ -64,8 +70,11 @@ jobs:
           platforms: linux/amd64
           load: true
           tags: cnpmcore:test-${{ matrix.image }}
-          cache-from: type=gha,scope=cnpmcore-${{ matrix.image }}-${{ steps.cache.outputs.date }}
-          cache-to: type=gha,mode=max,scope=cnpmcore-${{ matrix.image }}-${{ steps.cache.outputs.date }}
+          cache-from: ${{ github.event_name != 'pull_request' && format('type=gha,scope=cnpmcore-{0}-{1}', matrix.image, steps.cache.outputs.date) || '' }}
+          cache-to: ${{ github.event_name != 'pull_request' && format('type=gha,mode=max,scope=cnpmcore-{0}-{1}', matrix.image, steps.cache.outputs.date) || '' }}
+
+      - name: Wait for services
+        wait: services
 
       - name: Verify ${{ matrix.image }} image
         run: |
@@ -93,6 +102,12 @@ jobs:
     if: ${{ always() }}
     needs: build-and-test-image
     runs-on: ubuntu-latest
+    # Publish one image at a time, so a manual run cannot push `latest` after a
+    # newer release. Pull requests publish nothing and do not wait.
+    concurrency:
+      group: publish-image${{ github.event_name == 'pull_request' && format('-{0}', github.run_id) || '' }}
+      cancel-in-progress: false
+      queue: max
     permissions:
       contents: read
       packages: write
@@ -106,11 +121,11 @@ jobs:
         run: test "$TEST_RESULT" = success
 
       - name: Checkout repository
-        if: success() && !cancelled() && github.event_name == 'workflow_dispatch'
+        if: success() && !cancelled() && github.event_name != 'pull_request'
         uses: taiki-e/checkout-action@7d1e50e93dc4fb3bba58f85018fadf77898aee8b # v1
 
       - name: Log in to the Container registry
-        if: success() && !cancelled() && github.event_name == 'workflow_dispatch'
+        if: success() && !cancelled() && github.event_name != 'pull_request'
         uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
           registry: ${{ env.REGISTRY }}
@@ -118,28 +133,50 @@ jobs:
           password: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Set up QEMU
-        if: success() && !cancelled() && github.event_name == 'workflow_dispatch'
+        if: success() && !cancelled() && github.event_name != 'pull_request'
         uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4
 
       - name: Set up Docker Buildx
-        if: success() && !cancelled() && github.event_name == 'workflow_dispatch'
+        if: success() && !cancelled() && github.event_name != 'pull_request'
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
 
+      # Rebuilding an older version must not move `latest` back.
+      - name: Check latest version
+        if: success() && !cancelled() && github.event_name != 'pull_request'
+        id: latest
+        env:
+          VERSION: ${{ inputs.version || github.ref_name }}
+        run: |
+          set -euo pipefail
+          current=$(npm view cnpmcore dist-tags.latest)
+          newest=$(printf '%s\n' "$current" "${VERSION#v}" | sort -V | tail -n 1)
+          if [ "$newest" = "${VERSION#v}" ]; then
+            echo "latest=auto" >> "$GITHUB_OUTPUT"
+          else
+            echo "latest=false" >> "$GITHUB_OUTPUT"
+          fi
+
       - name: Extract metadata (tags, labels) for Docker
-        if: success() && !cancelled() && github.event_name == 'workflow_dispatch'
+        if: success() && !cancelled() && github.event_name != 'pull_request'
         id: meta
         uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6
         with:
           images: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}
+          flavor: latest=${{ steps.latest.outputs.latest }}
+          # Use the released version or the tag that this runs from. With
+          # `latest=auto`, stable versions also move `latest`.
+          tags: |
+            type=semver,pattern={{raw}},value=${{ inputs.version && format('v{0}', inputs.version) }}
+            type=ref,event=branch,enable=${{ !inputs.version }}
 
       - name: Set cache date
-        if: success() && !cancelled() && github.event_name == 'workflow_dispatch'
+        if: success() && !cancelled() && github.event_name != 'pull_request'
         id: cache
         run: echo "date=$(date -u +%F)" >> "$GITHUB_OUTPUT"
 
       - name: Build and push Docker image
         id: push
-        if: success() && !cancelled() && github.event_name == 'workflow_dispatch'
+        if: success() && !cancelled() && github.event_name != 'pull_request'
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7
         with:
           context: .
@@ -155,7 +192,7 @@ jobs:
           cache-to: type=gha,mode=max,scope=cnpmcore-debian-release-${{ steps.cache.outputs.date }}
 
       - name: Generate artifact attestation
-        if: success() && !cancelled() && github.event_name == 'workflow_dispatch'
+        if: success() && !cancelled() && github.event_name != 'pull_request'
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4
         with:
           subject-name: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}

@@ -13,6 +13,7 @@ import {
 } from 'egg';
 import { NotFoundError } from 'egg/errors';
 
+import { PRIVATE_CACHE_CONTROL } from '../../common/constants.ts';
 import { ensureContentType } from '../../common/FileUtil.ts';
 import { FULLNAME_REG_STRING, getScopeAndName } from '../../common/PackageUtil.ts';
 import type { PackageVersion } from '../../core/entity/PackageVersion.ts';
@@ -62,6 +63,10 @@ export class PackageVersionFileController extends AbstractController {
   @Inject()
   private distRepository: DistRepository;
 
+  #setCacheControl(ctx: Context, isTeamBound: boolean, publicCacheControl: string) {
+    ctx.set('cache-control', isTeamBound ? PRIVATE_CACHE_CONTROL : publicCacheControl);
+  }
+
   #requireUnpkgEnable() {
     if (!this.config.cnpmcore.enableUnpkg) {
       throw new NotFoundError();
@@ -108,9 +113,9 @@ export class PackageVersionFileController extends AbstractController {
     ctx.vary(this.config.cnpmcore.cdnVaryHeader);
     ctx.set('cross-origin-resource-policy', 'cross-origin');
     const [scope, name] = getScopeAndName(fullname);
-    await this.userRoleManager.checkReadAccess(ctx, scope, name);
-    const packageVersion = await this.#getPackageVersion(ctx, fullname, scope, name, versionSpec);
-    ctx.set('cache-control', META_CACHE_CONTROL);
+    const isTeamBound = await this.userRoleManager.checkReadAccess(ctx, scope, name);
+    const packageVersion = await this.#getPackageVersion(ctx, fullname, scope, name, versionSpec, isTeamBound);
+    this.#setCacheControl(ctx, isTeamBound, META_CACHE_CONTROL);
     const hasMeta = typeof meta === 'string' || ctx.path.endsWith('/files/');
     // meta request
     if (hasMeta) {
@@ -154,17 +159,17 @@ export class PackageVersionFileController extends AbstractController {
     ctx.vary(this.config.cnpmcore.cdnVaryHeader);
     ctx.set('cross-origin-resource-policy', 'cross-origin');
     const [scope, name] = getScopeAndName(fullname);
-    await this.userRoleManager.checkReadAccess(ctx, scope, name);
+    const isTeamBound = await this.userRoleManager.checkReadAccess(ctx, scope, name);
     // oxlint-disable-next-line no-param-reassign
     path = `/${path}`;
-    const packageVersion = await this.#getPackageVersion(ctx, fullname, scope, name, versionSpec);
+    const packageVersion = await this.#getPackageVersion(ctx, fullname, scope, name, versionSpec, isTeamBound);
     if (path.endsWith('/')) {
       const directory = path.slice(0, -1);
       const files = await this.#listFilesByDirectory(packageVersion, directory);
       if (!files) {
         throw new NotFoundError(`${fullname}@${versionSpec}/files${directory} not found`);
       }
-      ctx.set('cache-control', META_CACHE_CONTROL);
+      this.#setCacheControl(ctx, isTeamBound, META_CACHE_CONTROL);
       return files;
     }
 
@@ -184,10 +189,10 @@ export class PackageVersionFileController extends AbstractController {
     }
 
     if (hasMeta) {
-      ctx.set('cache-control', META_CACHE_CONTROL);
+      this.#setCacheControl(ctx, isTeamBound, META_CACHE_CONTROL);
       return formatFileItem(file);
     }
-    ctx.set('cache-control', FILE_CACHE_CONTROL);
+    this.#setCacheControl(ctx, isTeamBound, FILE_CACHE_CONTROL);
     // SRI support: https://github.com/cnpm/cnpmcore/issues/634
     if (file.dist.integrity) {
       ctx.set('x-integrity', file.dist.integrity);
@@ -217,21 +222,28 @@ export class PackageVersionFileController extends AbstractController {
     }
   }
 
-  async #getPackageVersion(ctx: Context, fullname: string, scope: string, name: string, versionSpec: string) {
+  async #getPackageVersion(
+    ctx: Context,
+    fullname: string,
+    scope: string,
+    name: string,
+    versionSpec: string,
+    isTeamBound: boolean,
+  ) {
     const { blockReason, packageVersion } = await this.packageManagerService.showPackageVersionByVersionOrTag(
       scope,
       name,
       versionSpec,
     );
     if (blockReason) {
-      this.setCDNHeaders(ctx);
+      this.setPackageCacheHeaders(ctx, isTeamBound);
       throw this.createPackageBlockError(blockReason, fullname, versionSpec);
     }
     if (!packageVersion) {
       throw new NotFoundError(`${fullname}@${versionSpec} not found`);
     }
     if (packageVersion.version !== versionSpec) {
-      ctx.set('cache-control', META_CACHE_CONTROL);
+      this.#setCacheControl(ctx, isTeamBound, META_CACHE_CONTROL);
       let location = ctx.url.replace(
         `/${fullname}/${versionSpec}/files`,
         `/${fullname}/${packageVersion.version}/files`,

@@ -26,7 +26,7 @@ export class ShowPackageVersionController extends AbstractController {
     // https://github.com/npm/registry/blob/master/docs/responses/package-metadata.md#full-metadata-format
     ctx.tValidate(Spec, `${fullname}@${versionSpec}`);
     const [scope, name] = getScopeAndName(fullname);
-    await this.userRoleManager.checkReadAccess(ctx, scope, name);
+    const isTeamBound = await this.userRoleManager.checkReadAccess(ctx, scope, name);
     const isSync = isSyncWorkerRequest(ctx);
     const isFullManifests = ctx.accepts(['json', ABBREVIATED_META_TYPE]) !== ABBREVIATED_META_TYPE;
 
@@ -40,7 +40,7 @@ export class ShowPackageVersionController extends AbstractController {
     const allowSync = this.getAllowSync(ctx);
 
     if (blockReason) {
-      this.setCDNHeaders(ctx);
+      this.setPackageCacheHeaders(ctx, isTeamBound);
       throw this.createPackageBlockError(blockReason, fullname, versionSpec);
     }
 
@@ -58,7 +58,7 @@ export class ShowPackageVersionController extends AbstractController {
       }
     }
 
-    this.setCDNHeaders(ctx);
+    this.setPackageCacheHeaders(ctx, isTeamBound);
     return manifest;
   }
 }
