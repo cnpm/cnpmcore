@@ -375,20 +375,50 @@ describe('test/core/service/PackageSyncerService/executeTaskWithPackument.test.t
         assert.deepEqual(specificVersions, ['1.0.0']);
       });
 
+      // another task stores a version while this one is syncing `version`
+      const publishMeanwhile = (version: string, other: string, tag?: string) => {
+        const publish = packageManagerService.publish.bind(packageManagerService);
+        mock(packageManagerService, 'publish', async (...[cmd, publisher]: Parameters<typeof publish>) => {
+          if (cmd.version === version) {
+            // publish() removes the file, so give each version its own one
+            const localFile = `${cmd.dist.localFile}.other`;
+            await writeFile(localFile, tarball);
+            await publish({ ...cmd, version: other, tags: tag ? [tag] : undefined, dist: { localFile } }, publisher);
+          }
+          return await publish(cmd, publisher);
+        });
+      };
+
       it('should not remove a version that was stored while the task was running', async () => {
         await sync({ latest: '1.0.0' }, ['1.0.0']);
-        const publish = packageManagerService.publish.bind(packageManagerService);
-        mock(packageManagerService, 'publish', async (...args: Parameters<typeof publish>) => {
-          if (args[0].version === '1.1.0') {
-            // the publish command removes its file, so give each version its own one
-            const localFile = `${args[0].dist.localFile}.other`;
-            await writeFile(localFile, tarball);
-            await publish({ ...args[0], version: '1.2.0', dist: { localFile } }, args[1]);
-          }
-          return await publish(...args);
-        });
+        publishMeanwhile('1.1.0', '1.2.0');
         const { stored } = await sync({ latest: '1.1.0', old: '1.0.0' }, ['1.1.0'], ['1.1.0']);
         assert.deepEqual(stored, ['1.0.0', '1.1.0', '1.2.0']);
+      });
+
+      it('should not move back a tag that was changed while the task was running', async () => {
+        await sync({ latest: '1.0.0' }, ['1.0.0']);
+        mock(app.config.cnpmcore, 'syncUpstreamFirst', true);
+        replySelectedSync('1.1.0');
+        publishMeanwhile('1.1.0', '1.2.0', 'latest');
+        const { distTags } = await sync({ latest: '1.1.0', old: '1.0.0' }, ['1.1.0'], ['1.1.0']);
+        assert.deepEqual(distTags, { latest: '1.2.0', old: '1.0.0' });
+      });
+
+      it('should not move back a tag whose version is hidden', async () => {
+        await sync({ latest: '1.0.0' }, ['1.0.0']);
+        mock(app.config.cnpmcore, 'enableBlockPackageVersion', true);
+        mock(app.config.cnpmcore, 'enableDependencyIsolation', true);
+        mock(app.config.cnpmcore, 'dependencyIsolationDuration', 3_600_000);
+        const isolated = await sync({ latest: '3.0.0', old: '1.0.0' }, ['3.0.0'], ['3.0.0']);
+        assert.equal(isolated.distTags.latest, '1.0.0');
+
+        mock(app.config.cnpmcore, 'syncUpstreamFirst', true);
+        replySelectedSync('2.0.0');
+        replyFullSyncOfTheRest();
+        await sync({ latest: '2.0.0' }, ['2.0.0'], ['2.0.0']);
+        const pkg = await packageRepository.findPackage('', name);
+        assert.equal((await packageRepository.findPackageTag(pkg!.packageId, 'latest'))?.version, '3.0.0');
       });
     });
 

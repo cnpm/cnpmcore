@@ -1222,9 +1222,10 @@ data sample: ${remoteData.subarray(0, 200).toString()}`;
         logs.push(`[${isoNow()}] 🚧 invalid tag(${tag}: ${version}), version is not exists, skip`);
         continue;
       }
-      // an upstream without the current version can have moved the tag to the best one it has
-      const current = existsDistTags[tag];
-      if (keepMissingVersions && missingVersions.includes(current) && semver.lt(version, current, true)) {
+      // An upstream without the current version can have moved the tag to the best one it has.
+      // Read the stored tag: its version can be hidden, or stored while this task was running.
+      const current = keepMissingVersions && (await this.packageRepository.findPackageTag(pkg.packageId, tag))?.version;
+      if (current && !(current in versionMap) && semver.lt(version, current, true)) {
         logs.push(`[${isoNow()}] 🚧 Keep tag(${tag}: ${current}), its version is missing on the upstream`);
         continue;
       }
