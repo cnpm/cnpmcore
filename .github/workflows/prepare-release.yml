@@ -66,7 +66,7 @@ jobs:
           sed -i "2r $RUNNER_TEMP/notes.md" CHANGELOG.md
 
       - name: Open the release pull request
-        uses: peter-evans/create-pull-request@197560e40247a4a511e4a792e6dbcfbcabd37b03 # v8.1.4
+        uses: peter-evans/create-pull-request@9f65713476493cc4f5e5936bffc153e912e103d6 # v8.1.6
         with:
           # CI does not run on pull requests that the default GITHUB_TOKEN opens.
           token: ${{ secrets.GIT_TOKEN }}
